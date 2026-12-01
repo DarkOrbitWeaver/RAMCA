@@ -356,6 +356,10 @@ public sealed class CodeIntelAndExecutionTests
         Directory.CreateDirectory(homeDir);
         Directory.CreateDirectory(wsDir);
 
+        Process? hostProc = null;
+        int? tunnelPid = null;
+        Task<string>? stderr = null;
+        Task<string>? stdout = null;
         try
         {
             var paths = new LocalIdeBridge.Core.PortablePaths(homeDir);
@@ -367,69 +371,100 @@ public sealed class CodeIntelAndExecutionTests
             if (OperatingSystem.IsWindows())
             {
                 cfg.Connection.TunnelExecutable = "powershell.exe";
-                cfg.Connection.TunnelArguments = ["-NoProfile", "-Command", "Write-Output 'https://demo-tunnel.example'; Start-Sleep -Seconds 60"];
+                cfg.Connection.TunnelArguments = ["-NoProfile", "-Command",
+                    "$PID | Set-Content -LiteralPath 'tunnel.pid'; Write-Output 'https://demo-tunnel.example'; Start-Sleep -Seconds 60"];
             }
             else
             {
                 cfg.Connection.TunnelExecutable = "/bin/sh";
-                cfg.Connection.TunnelArguments = ["-c", "echo https://demo-tunnel.example; sleep 60"];
+                cfg.Connection.TunnelArguments = ["-c", "echo $$ > tunnel.pid; echo https://demo-tunnel.example; exec sleep 60"];
             }
             cfg.Save(paths);
 
+            // Execute the referenced host assembly using the known working test
+            // runtime/dependency context. Project references need not copy the
+            // executable project's own runtimeconfig/deps into the test output.
             var hostDll = Path.Combine(AppContext.BaseDirectory, "LocalIdeBridge.dll");
+            var testRuntime = Path.Combine(AppContext.BaseDirectory, "LocalIdeBridge.Tests.runtimeconfig.json");
+            var testDeps = Path.Combine(AppContext.BaseDirectory, "LocalIdeBridge.Tests.deps.json");
             var dotnetExe = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
             var psi = new ProcessStartInfo(dotnetExe)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true
+                RedirectStandardError = true,
+                WorkingDirectory = AppContext.BaseDirectory
             };
+            psi.ArgumentList.Add("exec");
+            psi.ArgumentList.Add("--runtimeconfig");
+            psi.ArgumentList.Add(testRuntime);
+            psi.ArgumentList.Add("--depsfile");
+            psi.ArgumentList.Add(testDeps);
             psi.ArgumentList.Add(hostDll);
             psi.ArgumentList.Add("host");
             psi.ArgumentList.Add("--home");
             psi.ArgumentList.Add(homeDir);
 
-            using var hostProc = Process.Start(psi)!;
+            hostProc = Process.Start(psi)!;
+            stdout = hostProc.StandardOutput.ReadToEndAsync();
+            stderr = hostProc.StandardError.ReadToEndAsync();
             string? boundUrl = null;
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            var marker = Path.Combine(homeDir, "tunnel.pid");
+            using var http = new HttpClient(new HttpClientHandler { UseProxy = false })
+                { Timeout = TimeSpan.FromSeconds(2) };
+            var startup = Stopwatch.StartNew();
 
-            for (var i = 0; i < 60; i++)
+            while (startup.Elapsed < TimeSpan.FromSeconds(15) && !hostProc.HasExited)
             {
-                if (File.Exists(paths.HostLockFile))
+                if (File.Exists(paths.HostLockFile) && File.Exists(marker))
                 {
                     var parts = (await File.ReadAllTextAsync(paths.HostLockFile)).Trim().Split('|');
-                    if (parts.Length >= 2)
+                    if (parts.Length >= 2 && int.TryParse((await File.ReadAllTextAsync(marker)).Trim(), out var pid))
                     {
+                        tunnelPid = pid;
                         try
                         {
-                            if ((await http.GetAsync($"{parts[1]}/health")).IsSuccessStatusCode)
+                            if (IsProcessAlive(pid) && (await http.GetAsync($"{parts[1]}/health")).IsSuccessStatusCode)
                             {
                                 boundUrl = parts[1];
                                 break;
                             }
                         }
-                        catch { }
+                        catch (HttpRequestException) { }
+                        catch (TaskCanceledException) { }
                     }
                 }
                 await Task.Delay(100);
             }
 
-            Assert.NotNull(boundUrl);
+            if (boundUrl is null)
+            {
+                if (!hostProc.HasExited) hostProc.Kill(entireProcessTree: true);
+                await hostProc.WaitForExitAsync();
+                var error = await stderr.WaitAsync(TimeSpan.FromSeconds(3));
+                var output = await stdout.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Fail($"Subprocess listener or tunnel did not start. Exit={hostProc.ExitCode}; stderr={error}; stdout={output}");
+            }
 
-            // Simulate sudden forced host termination.
-            hostProc.Kill(entireProcessTree: true);
+            Assert.NotNull(tunnelPid);
+            Assert.True(IsProcessAlive(tunnelPid.Value));
+
+            // Kill only RAMCA. Its native supervisor / Windows Job Object must
+            // clean up the tunnel, rather than the test killing it for RAMCA.
+            hostProc.Kill(entireProcessTree: false);
             await hostProc.WaitForExitAsync();
-            await Task.Delay(150);
+            var cleanup = Stopwatch.StartNew();
+            while (IsProcessAlive(tunnelPid.Value) && cleanup.Elapsed < TimeSpan.FromSeconds(5))
+                await Task.Delay(50);
+            Assert.False(IsProcessAlive(tunnelPid.Value), "Owned tunnel survived host termination.");
 
-            // Remote listener MUST be gone immediately after termination.
-            var stoppedEndpoint = new Uri(boundUrl);
+            var stoppedEndpoint = new Uri(boundUrl!);
             using (var stoppedClient = new System.Net.Sockets.TcpClient(System.Net.Sockets.AddressFamily.InterNetwork))
             {
                 await Assert.ThrowsAnyAsync<System.Net.Sockets.SocketException>(
                     () => stoppedClient.ConnectAsync(stoppedEndpoint.Host, stoppedEndpoint.Port));
             }
 
-            // Verify clean restart on the exact same portable directory works seamlessly.
             cfg.Connection.Mode = "localhost";
             cfg.Connection.TunnelProvider = "none";
             cfg.Save(paths);
@@ -439,6 +474,20 @@ public sealed class CodeIntelAndExecutionTests
         }
         finally
         {
+            if (hostProc is not null)
+            {
+                try { if (!hostProc.HasExited) hostProc.Kill(entireProcessTree: true); } catch { }
+                hostProc.Dispose();
+            }
+            if (tunnelPid is int pid && IsProcessAlive(pid))
+            {
+                try
+                {
+                    using var orphan = Process.GetProcessById(pid);
+                    orphan.Kill(entireProcessTree: true);
+                }
+                catch { }
+            }
             try { Directory.Delete(tempRoot, recursive: true); } catch { }
         }
     }
