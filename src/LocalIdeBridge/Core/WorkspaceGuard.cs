@@ -87,6 +87,32 @@ public sealed class WorkspaceGuard : IDisposable
         return full;
     }
 
+    // Local owner UI only. Never expose workspace trust as an MCP mutation.
+    public string SelectOrTrustLocalWorkspace(string path)
+    {
+        var full = NormalizeRoot(path);
+        if (!Directory.Exists(full)) throw new DirectoryNotFoundException(full);
+        ValidateTrustableDirectory(full);
+        lock (_activeLock)
+        {
+            var previous = _config.TrustedWorkspaces;
+            var previousDefault = _config.DefaultWorkspace;
+            try
+            {
+                _config.AddTrustedWorkspace(full, setAsDefault: true);
+                _config.Save(_paths);
+            }
+            catch
+            {
+                _config.TrustedWorkspaces = previous;
+                _config.DefaultWorkspace = previousDefault;
+                throw;
+            }
+            _activeWorkspace = full;
+        }
+        return full;
+    }
+
     // Resolve a connection's workspace without changing the supervisor's selection.
     public string ResolveTrustedWorkspace(string workspacePathOrName)
     {

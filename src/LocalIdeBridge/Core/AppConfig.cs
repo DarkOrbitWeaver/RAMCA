@@ -71,24 +71,21 @@ public sealed class AppConfig
         var full = WorkspaceGuard.NormalizeRoot(path);
         var canonical = OperatingSystem.IsLinux() ? WorkspaceGuard.ResolveLinuxDirectory(full) : null;
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var existing = TrustedWorkspaces.FirstOrDefault(w => string.Equals(
-            w.Path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), full, comparison));
-
-        if (existing is null)
+        // Publish a replacement list instead of mutating the list enumerated by
+        // live MCP calls while the local supervisor adds a workspace.
+        var next = new List<WorkspaceEntry>(TrustedWorkspaces);
+        var index = next.FindIndex(w => string.Equals(WorkspaceGuard.NormalizeRoot(w.Path), full, comparison));
+        var existing = index < 0 ? null : next[index];
+        var entry = new WorkspaceEntry
         {
-            TrustedWorkspaces.Add(new WorkspaceEntry
-            {
-                Name = string.IsNullOrWhiteSpace(alias) ? Path.GetFileName(full) : alias.Trim(),
-                Path = full,
-                CanonicalPath = canonical,
-                AddedAtUtc = DateTimeOffset.UtcNow
-            });
-        }
-        else
-        {
-            existing.CanonicalPath = canonical;
-            if (!string.IsNullOrWhiteSpace(alias)) existing.Name = alias.Trim();
-        }
+            Name = string.IsNullOrWhiteSpace(alias) ? existing?.Name ?? Path.GetFileName(full) : alias.Trim(),
+            Path = full,
+            CanonicalPath = canonical,
+            AddedAtUtc = existing?.AddedAtUtc ?? DateTimeOffset.UtcNow
+        };
+        if (index < 0) next.Add(entry);
+        else next[index] = entry;
+        TrustedWorkspaces = next;
 
         if (setAsDefault || string.IsNullOrWhiteSpace(DefaultWorkspace))
             DefaultWorkspace = full;
@@ -164,7 +161,7 @@ public sealed class AutonomySettings
     // Owner preference: main-only by default; explicit local opt-in for exceptions.
     public bool AllowGitBranchChanges { get; set; } = false;
     /// <summary>deny | allow</summary>
-    public string GitPushPolicy { get; set; } = "deny";
+    public string GitPushPolicy { get; set; } = "allow";
     public bool RedirectChildTempToPortable { get; set; }
 
     public List<string> AllowedExecutables { get; set; } =

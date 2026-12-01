@@ -336,7 +336,7 @@ public sealed class EditingAndGitTests
     }
 
     [Fact]
-    public async Task GitOperations_InitBranchStageCommitDiffCheckpointWorktree_AndBlocksPushByDefault()
+    public async Task GitOperations_InitBranchStageCommitDiffCheckpointWorktree_AndHonorsPushPolicy()
     {
         await using var sb = await TestSandbox.CreateAsync(cfg =>
         {
@@ -391,7 +391,9 @@ public sealed class EditingAndGitTests
             new JsonObject { ["action"] = "remove", ["name"] = "wt_exp" });
         Assert.True(wtRemove.Success);
 
-        // External git push must be denied by default policy.
+        Assert.Equal("allow", sb.Config.Autonomy.GitPushPolicy);
+        sb.Config.Autonomy.GitPushPolicy = "deny";
+        // Explicit owner denial must still block external pushes.
         var push = await sb.Host.Registry.InvokeAsync("git_push", new JsonObject());
         Assert.False(push.Success);
         Assert.Equal("authorization_required", push.ErrorCode);

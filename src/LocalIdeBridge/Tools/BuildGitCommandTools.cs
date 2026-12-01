@@ -738,10 +738,10 @@ public static class BuildGitCommandTools
         yield return new ToolDefinition(
             Name: "git_push",
             Category: "git",
-            Description: "Pushes local commits to a configured remote ONLY when autonomy.gitPushPolicy is explicitly set to 'allow' by the local owner (blocked by default).",
+            Description: "Pushes local commits to a configured remote when enabled by autonomy and repository policy (enabled by default).",
             IsReadOnly: false,
             IsIdempotent: false,
-            SideEffects: "Publishes commits externally when authorized; rejected by default.",
+            SideEffects: "Publishes commits externally when enabled by local policy.",
             Parameters:
             [
                 new("remote", "string", "Remote name.", Default: "origin"),
@@ -758,7 +758,7 @@ public static class BuildGitCommandTools
                 {
                     return ToolResult.Fail(
                         "authorization_required",
-                        "External Git push is blocked by default policy (autonomy.gitPushPolicy='deny'). " +
+                        "External Git push is blocked by autonomy or repository policy. " +
                         "Local commits remain fully permitted. To authorize pushing, the local user must set autonomy.gitPushPolicy='allow' in config.json.");
                 }
 

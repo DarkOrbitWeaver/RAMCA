@@ -140,7 +140,7 @@ public sealed class ToolRegistry
             // workspace_select, not by resolving the old binding.
             root = definition.Name == "workspace_select" ? null :
                 workspace is null
-                    ? (workspaceSelection is null ? _guard.ActiveWorkspace : null)
+                    ? _guard.ActiveWorkspace
                     : _guard.ResolveTrustedWorkspace(workspace);
         }
         catch (WorkspaceViolationException ex)

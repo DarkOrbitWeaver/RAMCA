@@ -469,7 +469,7 @@ public sealed class McpServer
 
         using var writeGate = new SemaphoreSlim(1, 1);
         var activeCalls = new List<Task>();
-        var stdioBinding = new McpSessionInfo("stdio", DefaultProtocolVersion, DateTimeOffset.UtcNow, _guard.ActiveWorkspace);
+        var stdioBinding = new McpSessionInfo("stdio", DefaultProtocolVersion, DateTimeOffset.UtcNow, null);
 
         async Task EmitAsync(JsonObject? response)
         {
@@ -637,7 +637,7 @@ public sealed class McpServer
                 if (!isStateless2026 && negotiated != "2026-07-28")
                 {
                     sid = GenerateSessionId();
-                    _mcpSessions.Set(sid, new McpSessionInfo(sid, negotiated, DateTimeOffset.UtcNow, _guard.ActiveWorkspace), 2048);
+                    _mcpSessions.Set(sid, new McpSessionInfo(sid, negotiated, DateTimeOffset.UtcNow, null), 2048);
                 }
 
                 var result = new JsonObject

@@ -50,3 +50,7 @@ The Linux file tools reject special files (named pipes, sockets and device nodes
 ### Locally authorized USB rule workflow
 
 For a future explicitly approved USB permission change, use ./launch.sh admin edit-usb-rule <vendor> <product> with exactly four hexadecimal digits each. The command displays the fixed per-device filename, requires typed local confirmation and invokes sudoedit through the distribution's authorization policy. The owner reviews the actual rule in their editor; RAMCA does not grant permissions automatically. Reload existing rules separately using ./launch.sh admin reload-udev. Neither action is registered over MCP. No peripheral configuration or firmware writes are performed during this port. Once the owner grants device permissions to their account, ordinary same-user code may be able to access those devices; RAMCA is not a HID sandbox.
+
+### Live workspace selection
+
+Press W in the interactive supervisor. Select an existing trusted workspace by number, paste a folder path, or use S to scan one directory for up to 60 visible subfolders. New folders are validated and saved locally without restarting the listener. Unpinned chats follow the supervisor selection on their next call; explicitly selected chat workspaces and in-flight operations keep their own workspace. New installations allow Git pushes unless local or repository policy denies them. Existing configurations retain their explicit policy.

@@ -212,6 +212,14 @@ public sealed class ModernMcpAndJobResilienceTests
         Assert.True(File.Exists(Path.Combine(other, "b.txt")));
         Assert.False(File.Exists(Path.Combine(other, "a.txt")));
         Assert.False(File.Exists(Path.Combine(sb.WorkspaceDir, "b.txt")));
+        var third = Path.Combine(sb.BaseDir, "LiveProject");
+        Directory.CreateDirectory(third);
+        Assert.Equal(third, sb.Host.Guard.SelectOrTrustLocalWorkspace(third));
+        Assert.Equal(third, AppConfig.Load(sb.Paths).DefaultWorkspace);
+        Assert.False((await Call(a, "create_file", new { path = "live.txt", content = "new default" }))["isError"]!.GetValue<bool>());
+        Assert.False((await Call(b, "create_file", new { path = "pinned.txt", content = "explicit selection" }))["isError"]!.GetValue<bool>());
+        Assert.True(File.Exists(Path.Combine(third, "live.txt")));
+        Assert.True(File.Exists(Path.Combine(other, "pinned.txt")));
         Directory.Delete(other, recursive: true);
         Assert.False((await Call(b, "workspace_select", new { workspace = "disposable" }))["isError"]!.GetValue<bool>());
         Assert.False((await Call(b, "read_file", new { path = "a.txt" }))["isError"]!.GetValue<bool>());

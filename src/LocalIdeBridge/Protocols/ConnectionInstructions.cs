@@ -77,7 +77,7 @@ public sealed class ConnectionInstructions
         sb.AppendLine("## Important Limitations");
         sb.AppendLine("- Pasting these instructions alone does **not** grant tool access to a chat website; your AI client must natively support custom MCP servers, authenticated HTTP calls, or shell access with a network route to the endpoint.");
         sb.AppendLine("- File operations are strictly confined to trusted workspaces (traversal, junctions, and external symlinks are rejected).");
-        sb.AppendLine("- Local Git commits work unattended; external `git_push` is denied unless explicitly enabled by the local user.");
+        sb.AppendLine("- Local Git commits and pushes are permitted when local autonomy and repository policy allow them. New installations enable pushes by default.");
         sb.AppendLine("- The listener runs only while LocalIdeBridge is open; closing it stops the server and terminates all owned child processes.");
         return sb.ToString().TrimEnd();
     }

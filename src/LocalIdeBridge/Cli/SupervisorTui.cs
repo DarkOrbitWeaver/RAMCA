@@ -362,7 +362,7 @@ public sealed class SupervisorTui
             }
             case ConsoleKey.W:
             {
-                CycleWorkspace();
+                PromptWorkspace();
                 break;
             }
             case ConsoleKey.S:
@@ -380,28 +380,60 @@ public sealed class SupervisorTui
         return false;
     }
 
-    private void CycleWorkspace()
+    private void PromptWorkspace()
     {
-        var list = _host.Config.TrustedWorkspaces;
-        if (list.Count <= 1)
-        {
-            _statusBanner = "Only one trusted workspace configured. Use 'LocalIdeBridge workspace add <path>' to add more.";
-            return;
-        }
-        var active = _host.Guard.ActiveWorkspace;
-        var idx = list.FindIndex(w => string.Equals(WorkspaceGuard.NormalizeRoot(w.Path), active, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
-        var next = list[(idx + 1) % list.Count];
+        Console.Write("\x1b[?25h\x1b[H\x1b[2J");
         try
         {
-            _host.Guard.SelectWorkspace(next.Path);
+            var active = _host.Guard.ActiveWorkspace ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var choices = _host.Config.TrustedWorkspaces.Select(w => w.Path).ToArray();
+            Console.WriteLine("RAMCA — Workspaces");
+            Console.WriteLine($"Current: {active}");
+            for (var i = 0; i < choices.Length; i++)
+                Console.WriteLine($"  [{i + 1}] {choices[i]}");
+            Console.WriteLine("Enter a number, paste an existing folder path, or type S to scan a folder.");
+            Console.WriteLine("Blank = cancel. Selecting a new folder grants file-tool access to it.");
+            Console.Write("Workspace: ");
+            var input = Console.ReadLine()?.Trim();
+            if (string.IsNullOrEmpty(input)) return;
+            if (input.Equals("s", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Write($"Scan folder [{active}]: ");
+                var scanInput = Console.ReadLine();
+                if (scanInput is null) return;
+                var parent = ExpandWorkspacePath(string.IsNullOrWhiteSpace(scanInput) ? active : scanInput.Trim(), active);
+                choices = Directory.EnumerateDirectories(parent)
+                    .Where(d => !Path.GetFileName(d).StartsWith('.'))
+                    .Take(60).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToArray();
+                if (choices.Length == 0) { _statusBanner = "No visible subfolders found."; return; }
+                for (var i = 0; i < choices.Length; i++)
+                    Console.WriteLine($"  [{i + 1}] {Path.GetFileName(choices[i])}{(Directory.Exists(Path.Combine(choices[i], ".git")) || File.Exists(Path.Combine(choices[i], ".git")) ? " (Git)" : "")}");
+                Console.Write("Select folder number (blank = cancel): ");
+                input = Console.ReadLine()?.Trim();
+                if (string.IsNullOrEmpty(input)) return;
+                if (!int.TryParse(input, out var selection) || selection < 1 || selection > choices.Length)
+                    throw new ArgumentException("Invalid folder number.");
+                input = choices[selection - 1];
+            }
+            var path = int.TryParse(input, out var index) && index >= 1 && index <= choices.Length
+                ? choices[index - 1] : ExpandWorkspacePath(input, active);
+            var selected = _host.Guard.SelectOrTrustLocalWorkspace(path);
             _sessionSummary = null;
+            _cachedDiffKey = null;
+            _cachedLogKey = null;
             RefreshGitBranchIfStale(force: true);
-            _statusBanner = $"Switched active workspace to {next.Path}.";
+            _statusBanner = $"Workspace selected and saved: {selected}. Explicit chat selections remain pinned.";
         }
-        catch (Exception ex)
-        {
-            _statusBanner = $"Workspace switch failed: {ex.Message}";
-        }
+        catch (Exception ex) { _statusBanner = $"Workspace selection failed: {ex.Message}"; }
+        finally { Console.Write("\x1b[?25l"); }
+    }
+
+    private static string ExpandWorkspacePath(string input, string active)
+    {
+        input = input.Trim('"');
+        if (input == "~" || input.StartsWith("~/", StringComparison.Ordinal))
+            input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), input.Length == 1 ? "" : input[2..]);
+        return Path.GetFullPath(input, active);
     }
 
     private void PromptSteeringNote()

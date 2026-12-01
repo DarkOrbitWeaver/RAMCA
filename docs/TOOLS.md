@@ -801,10 +801,10 @@ Records the current local Git HEAD commit and branch as a durable named session 
 
 ### `git_push`
 
-Pushes local commits to a configured remote ONLY when autonomy.gitPushPolicy is explicitly set to 'allow' by the local owner (blocked by default).
+Pushes local commits to a configured remote when enabled by autonomy and repository policy (enabled by default).
 
 - **Read-only:** `false` | **Idempotent:** `false`
-- **Side effects:** Publishes commits externally when authorized; rejected by default.
+- **Side effects:** Publishes commits externally when enabled by local policy.
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
