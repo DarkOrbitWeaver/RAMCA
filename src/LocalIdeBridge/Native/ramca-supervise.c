@@ -63,11 +63,18 @@ int main(int argc, char **argv) {
     if (child < 0) return 125;
     if (child == 0) {
         if (setpgid(0, 0) < 0) _exit(125);
+        // Irreversible for this process tree: setuid/setgid binaries and file
+        // capabilities cannot elevate an ordinary agent command.
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0) {
+            perror("RAMCA no_new_privs");
+            _exit(125);
+        }
         close(parent); close(events);
         sigprocmask(SIG_SETMASK, &original, NULL);
         execvp(argv[2], &argv[2]);
+        int exec_error = errno;
         perror("RAMCA exec");
-        _exit(errno == ENOENT ? 127 : 126);
+        _exit(exec_error == ENOENT ? 127 : 126);
     }
     // Both sides set the group, eliminating the fork/exec race before cancellation.
     if (setpgid(child, child) < 0 && errno != EACCES && errno != ESRCH) {

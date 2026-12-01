@@ -11,6 +11,11 @@ args = subprocess.run([helper, str(os.getpid()), "/bin/bash", "-c",
                        'printf "%s" "$1"; exit 17', "_", "a b; $c"],
                       text=True, capture_output=True, timeout=5)
 assert args.returncode == 17 and args.stdout == "a b; $c", args
+privileges = subprocess.run([helper, str(os.getpid()), "/bin/bash", "-c",
+                             "grep '^NoNewPrivs:' /proc/self/status"],
+                            text=True, capture_output=True, timeout=5)
+assert privileges.returncode == 0 and privileges.stdout.split()[-1] == "1", privileges
+print("no_new_privs inherited by child")
 
 with tempfile.TemporaryDirectory() as folder:
     for mode in ("normal", "cancel", "crash"):

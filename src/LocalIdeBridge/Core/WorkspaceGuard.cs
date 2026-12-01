@@ -117,6 +117,12 @@ public sealed class WorkspaceGuard : IDisposable
             throw new WorkspaceViolationException("Workspace root cannot be a symbolic link/junction.");
         var root = Path.GetPathRoot(full);
         var canonical = OperatingSystem.IsLinux() ? ResolveLinuxDirectory(full) : full;
+        if (OperatingSystem.IsLinux())
+        {
+            var entry = _config.TrustedWorkspaces.FirstOrDefault(w => string.Equals(NormalizeRoot(w.Path), full, PathComparison));
+            if (entry?.CanonicalPath is { } pinned && !string.Equals(pinned, canonical, PathComparison))
+                throw new WorkspaceViolationException("Trusted workspace ancestor changed target. Remove and re-add the workspace locally.");
+        }
         if (string.Equals(full, root, PathComparison) || string.Equals(canonical, Path.GetPathRoot(canonical), PathComparison))
             throw new WorkspaceViolationException("Refusing to trust an entire filesystem/drive root.");
 
@@ -286,6 +292,7 @@ public sealed class WorkspaceGuard : IDisposable
 
         try
         {
+            if (OperatingSystem.IsLinux()) LinuxFileSafety.VerifyOrdinaryEntry(policyFile);
             var fi = new FileInfo(policyFile);
             if (fi.Length > 256 * 1024 || (fi.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new WorkspaceViolationException("Repository policy is oversized or a reparse point; execution refused.");
@@ -329,6 +336,11 @@ public sealed class WorkspaceGuard : IDisposable
                 throw new WorkspaceViolationException("Path traversal detected.");
 
             current = Path.Combine(current, seg);
+            if (OperatingSystem.IsLinux())
+            {
+                if (!LinuxFileSafety.VerifyOrdinaryEntry(current)) break;
+                continue;
+            }
             FileSystemInfo? fsi = null;
             if (Directory.Exists(current))
                 fsi = new DirectoryInfo(current);
@@ -381,7 +393,7 @@ public sealed class WorkspaceGuard : IDisposable
 
     private static bool MatchesPrefix(string relPath, string pattern)
     {
-        var clean = pattern.Trim().Replace('\\', '/').Trim('/');
+        var clean = (OperatingSystem.IsWindows() ? pattern.Trim().Replace('\\', '/') : pattern.Trim()).Trim('/');
         if (string.IsNullOrEmpty(clean)) return false;
         return string.Equals(relPath, clean, PathComparison) ||
                relPath.StartsWith(clean + "/", PathComparison);
@@ -392,7 +404,7 @@ public sealed class WorkspaceGuard : IDisposable
 
     // Resolve the nearest existing ancestor, including ancestor symlinks. This permits
     // Bazzite's /home alias without allowing aliases into /etc or portable state.
-    private static string ResolveLinuxDirectory(string path)
+    internal static string ResolveLinuxDirectory(string path)
     {
         var existing = NormalizeRoot(path);
         var missing = new Stack<string>();

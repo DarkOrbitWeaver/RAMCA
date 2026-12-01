@@ -384,7 +384,9 @@ public sealed partial class ProcessRunner
         }
 
         var repoPolicy = _guard.LoadRepoPolicy(wsRoot);
-        var baseName = Path.GetFileNameWithoutExtension(executable);
+        var baseName = ExecutableName(executable);
+        if (OperatingSystem.IsLinux() && baseName is "sudo" or "sudoedit" or "pkexec" or "doas" or "su")
+            throw new WorkspaceViolationException("Direct elevation is not allowed in agent commands.");
         if (!_config.Autonomy.AllowGitBranchChanges)
         {
             var gitCommand = baseName.Equals("git", StringComparison.OrdinalIgnoreCase)
@@ -487,6 +489,8 @@ public sealed partial class ProcessRunner
             if (File.Exists(homeDotnet)) return homeDotnet;
         }
 
+        if (OperatingSystem.IsLinux())
+            throw new FileNotFoundException($"Executable '{executable}' was not found or is not executable. Run tool_doctor or install the tool in your development environment.");
         return executable;
     }
 
@@ -522,17 +526,21 @@ public sealed partial class ProcessRunner
         }
     }
 
+    private static string ExecutableName(string name) =>
+        OperatingSystem.IsWindows() ? Path.GetFileNameWithoutExtension(name) : Path.GetFileName(name);
+
     private bool IsAllowedToolName(string baseName, RepoPolicy? repoPolicy)
     {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (_config.Autonomy.AllowedExecutables.Any(a =>
-                string.Equals(Path.GetFileNameWithoutExtension(a), baseName, StringComparison.OrdinalIgnoreCase)))
+                string.Equals(ExecutableName(a), baseName, comparison)))
             return true;
 
         if (!OperatingSystem.IsWindows() && baseName is "bash" or "sh")
             return _config.Autonomy.AllowShellScripts;
 
         if (repoPolicy?.ApprovedProjectExecutables.Any(a =>
-                string.Equals(Path.GetFileNameWithoutExtension(a), baseName, StringComparison.OrdinalIgnoreCase)) == true)
+                string.Equals(ExecutableName(a), baseName, comparison)) == true)
             return true;
 
         return false;

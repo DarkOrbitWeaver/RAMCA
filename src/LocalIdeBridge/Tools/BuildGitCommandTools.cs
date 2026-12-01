@@ -35,7 +35,7 @@ public static class BuildGitCommandTools
             [
                 new("command", "string", "Shell script/command text (when useShell is true) or executable name/workspace-relative binary path.", Required: true),
                 new("arguments", "array", "Optional argument array when invoking an executable directly instead of a shell script.", ItemsSchema: new JsonObject { ["type"] = "string" }),
-                new("useShell", "boolean", "Execute 'command' via PowerShell (PowerShell on Windows, Bash/sh on Linux).", Default: false),
+                new("useShell", "boolean", "Execute 'command' via PowerShell on Windows or Bash/sh on Linux.", Default: false),
                 new("allowWorkspaceExecutable", "boolean", "Permit executing a compiled binary located strictly inside the active workspace.", Default: false),
                 new("workingDirectory", "string", "Optional relative subdirectory inside the active workspace."),
                 new("timeoutSeconds", "integer", "Execution timeout in seconds (clamped to config resources.maxCommandTimeoutSeconds).")

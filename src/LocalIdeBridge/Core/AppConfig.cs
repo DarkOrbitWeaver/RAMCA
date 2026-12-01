@@ -65,7 +65,8 @@ public sealed class AppConfig
 
     public void AddTrustedWorkspace(string path, string? alias = null, bool setAsDefault = false)
     {
-        var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var full = WorkspaceGuard.NormalizeRoot(path);
+        var canonical = OperatingSystem.IsLinux() ? WorkspaceGuard.ResolveLinuxDirectory(full) : null;
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var existing = TrustedWorkspaces.FirstOrDefault(w => string.Equals(
             w.Path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), full, comparison));
@@ -76,12 +77,14 @@ public sealed class AppConfig
             {
                 Name = string.IsNullOrWhiteSpace(alias) ? Path.GetFileName(full) : alias.Trim(),
                 Path = full,
+                CanonicalPath = canonical,
                 AddedAtUtc = DateTimeOffset.UtcNow
             });
         }
-        else if (!string.IsNullOrWhiteSpace(alias))
+        else
         {
-            existing.Name = alias.Trim();
+            existing.CanonicalPath = canonical;
+            if (!string.IsNullOrWhiteSpace(alias)) existing.Name = alias.Trim();
         }
 
         if (setAsDefault || string.IsNullOrWhiteSpace(DefaultWorkspace))
@@ -125,6 +128,7 @@ public sealed class WorkspaceEntry
 {
     public string Name { get; set; } = "";
     public string Path { get; set; } = "";
+    public string? CanonicalPath { get; set; }
     public DateTimeOffset AddedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }
 

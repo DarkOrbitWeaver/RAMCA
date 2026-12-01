@@ -389,7 +389,7 @@ public sealed class SupervisorTui
             return;
         }
         var active = _host.Guard.ActiveWorkspace;
-        var idx = list.FindIndex(w => string.Equals(WorkspaceGuard.NormalizeRoot(w.Path), active, StringComparison.OrdinalIgnoreCase));
+        var idx = list.FindIndex(w => string.Equals(WorkspaceGuard.NormalizeRoot(w.Path), active, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
         var next = list[(idx + 1) % list.Count];
         try
         {

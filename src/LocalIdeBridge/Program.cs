@@ -47,6 +47,9 @@ public static class Program
 
         try
         {
+            if (OperatingSystem.IsLinux() && LinuxLocalAdmin.IsRoot)
+                throw new InvalidOperationException("RAMCA must run as an ordinary Linux user, not root.");
+
             switch (cmd)
             {
                 case "cli":
@@ -80,6 +83,9 @@ public static class Program
 
                 case "config":
                     return HandleConfigCommand(paths, filtered.Skip(1).ToList());
+
+                case "admin":
+                    return await LinuxLocalAdmin.RunAsync(filtered.Skip(1).ToList(), cts.Token);
 
                 case "doctor":
                     return HandleDoctorCommand(paths, filtered.Skip(1).ToList());
@@ -453,6 +459,7 @@ public static class Program
               LocalIdeBridge key [status|copy|rotate] View masked key, copy secret key, or regenerate key
               LocalIdeBridge workspace [list|add|select|remove]
               LocalIdeBridge config [show|export|import-settings|reset]
+              LocalIdeBridge admin reload-udev       Local interactive Linux authorization (no remote tool)
               LocalIdeBridge doctor [--json]          Verify installed tools and diagnose NAT/CGNAT/TLS/port readiness
 
             Agent CLI Client:
