@@ -43,7 +43,17 @@ public sealed partial class TunnelManager : IDisposable
     [GeneratedRegex(@"https://[a-zA-Z0-9\-\.]+\.[a-zA-Z]{2,}(?::\d+)?", RegexOptions.Compiled)]
     private static partial Regex HttpsUrlRegex();
 
-    public string? ActiveTunnelEndpoint { get { lock (_lock) return _announcedEndpoint; } }
+    public string? ActiveTunnelEndpoint
+    {
+        get
+        {
+            lock (_lock)
+            {
+                try { return _tunnelProcess is { HasExited: false } ? _announcedEndpoint : null; }
+                catch (InvalidOperationException) { return null; }
+            }
+        }
+    }
     public bool IsRunning
     {
         get
@@ -124,6 +134,8 @@ public sealed partial class TunnelManager : IDisposable
             RedirectStandardInput = true
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
+        psi.Environment.Remove("RAMCA_TUNNEL_SETUP_KEY");
+        psi.Environment.Remove("CONTROL_PLANE_API_KEY");
         ChildProcessSupervisor.PrepareStart(psi);
 
         var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };

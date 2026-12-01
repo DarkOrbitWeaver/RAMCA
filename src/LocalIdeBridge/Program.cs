@@ -461,6 +461,7 @@ public static class Program
               LocalIdeBridge workspace [list|add|select|remove]
               LocalIdeBridge config [show|export|import-settings|reset]
               LocalIdeBridge admin reload-udev       Local interactive Linux authorization (no remote tool)
+              LocalIdeBridge admin edit-usb-rule <vendor> <product>  Review one device-specific udev rule locally
               LocalIdeBridge doctor [--json]          Verify installed tools and diagnose NAT/CGNAT/TLS/port readiness
 
             Agent CLI Client:

@@ -46,3 +46,7 @@ If GitHub Actions is unavailable, a developer may run bash scripts/build-linux.s
 ### Files and privilege boundary
 
 The Linux file tools reject special files (named pipes, sockets and device nodes), all symlinks inside the workspace and multiply-linked regular files. Use ordinary source files for tool-managed editing. Trusted ancestor aliases are pinned when the owner adds a workspace, so an alias retarget requires local re-trust. Ordinary shell access remains owner-trusted rather than sandboxed; it can still read or modify user-owned resources and contact user-authorized services. Some container or sandbox utilities that require setuid helpers may refuse to run under no_new_privs; use the normal local launcher for those cases rather than disabling the privilege boundary.
+
+### Locally authorized USB rule workflow
+
+For a future explicitly approved USB permission change, use ./launch.sh admin edit-usb-rule <vendor> <product> with exactly four hexadecimal digits each. The command displays the fixed per-device filename, requires typed local confirmation and invokes sudoedit through the distribution's authorization policy. The owner reviews the actual rule in their editor; RAMCA does not grant permissions automatically. Reload existing rules separately using ./launch.sh admin reload-udev. Neither action is registered over MCP. No peripheral configuration or firmware writes are performed during this port. Once the owner grants device permissions to their account, ordinary same-user code may be able to access those devices; RAMCA is not a HID sandbox.

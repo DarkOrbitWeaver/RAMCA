@@ -93,9 +93,16 @@ public sealed class WorkspaceGuard : IDisposable
         if (string.IsNullOrWhiteSpace(workspacePathOrName))
             throw new WorkspaceViolationException("Workspace path or name is required.");
 
+        var normalizedTarget = SafeNormalize(workspacePathOrName);
         var match = _config.TrustedWorkspaces.FirstOrDefault(w =>
-            string.Equals(w.Name, workspacePathOrName, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(NormalizeRoot(w.Path), SafeNormalize(workspacePathOrName), PathComparison));
+            string.Equals(NormalizeRoot(w.Path), normalizedTarget, PathComparison));
+        if (match is null)
+        {
+            var aliases = _config.TrustedWorkspaces.Where(w => string.Equals(w.Name, workspacePathOrName, PathComparison)).Take(2).ToArray();
+            if (aliases.Length > 1)
+                throw new WorkspaceViolationException("Workspace alias is ambiguous; use the full path.");
+            match = aliases.FirstOrDefault();
+        }
 
         if (match is null)
             throw new WorkspaceViolationException($"Workspace '{workspacePathOrName}' is not in the trusted workspaces list.");

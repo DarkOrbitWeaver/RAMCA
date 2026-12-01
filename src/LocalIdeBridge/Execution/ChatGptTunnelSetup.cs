@@ -215,7 +215,10 @@ public static class ChatGptTunnelSetup
     public static string? FindBinary(PortablePaths paths)
     {
         var name = OperatingSystem.IsWindows() ? "tunnel-client.exe" : "tunnel-client";
-        var nested = Path.Combine(paths.ToolsDir, "tunnel-client", name);
+        var directory = Path.Combine(paths.ToolsDir, "tunnel-client");
+        if (OperatingSystem.IsLinux() && LinuxFileSafety.VerifyOrdinaryEntry(directory) && !Directory.Exists(directory))
+            throw new IOException("Invalid portable tunnel-client directory.");
+        var nested = Path.Combine(directory, name);
         if (IsUsableBinary(nested)) return nested;
         var direct = Path.Combine(paths.ToolsDir, name);
         if (IsUsableBinary(direct)) return direct;

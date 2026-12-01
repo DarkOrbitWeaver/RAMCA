@@ -146,6 +146,8 @@ public sealed partial class ProcessRunner
         psi.Environment["GCM_INTERACTIVE"] = "never";
         psi.Environment["MSBUILDDISABLENODEREUSE"] = "1";
         psi.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+        psi.Environment.Remove("RAMCA_TUNNEL_SETUP_KEY");
+        psi.Environment.Remove("CONTROL_PLANE_API_KEY");
         if (!string.IsNullOrWhiteSpace(_config.Connection.TlsCertPasswordEnvVar))
             psi.Environment.Remove(_config.Connection.TlsCertPasswordEnvVar);
 
