@@ -96,7 +96,7 @@ public sealed class AuditNovember17FixRegressionTests
     [Fact]
     public async Task DeniedGitPush_IsRejectedThroughShellCommand()
     {
-        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        await using var sb = await TestSandbox.CreateAsync(cfg => cfg.Autonomy.GitPushPolicy = "deny", startListener: false);
         var result = await sb.Host.Registry.InvokeAsync("run_command",
             new JsonObject { ["command"] = "git push origin main", ["useShell"] = true });
         Assert.False(result.Success);
