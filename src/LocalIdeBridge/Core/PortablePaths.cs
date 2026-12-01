@@ -37,7 +37,7 @@ public sealed class PortablePaths
             candidate = AppContext.BaseDirectory;
         }
 
-        RootDir = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        RootDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
         ConfigFile = Path.Combine(RootDir, "config.json");
         DataDir = Path.Combine(RootDir, "data");
         SessionsDir = Path.Combine(DataDir, "sessions");
@@ -65,13 +65,19 @@ public sealed class PortablePaths
             File.SetUnixFileMode(DataDir, privateMode);
         }
         else Directory.CreateDirectory(DataDir);
-        Directory.CreateDirectory(SessionsDir);
-        Directory.CreateDirectory(LogsDir);
-        Directory.CreateDirectory(CacheDir);
-        Directory.CreateDirectory(TempDir);
-        Directory.CreateDirectory(SandboxDir);
-        Directory.CreateDirectory(ToolsDir);
-        Directory.CreateDirectory(DocsDir);
+        foreach (var directory in new[] { SessionsDir, LogsDir, CacheDir, TempDir, SandboxDir, ToolsDir, DocsDir })
+        {
+            if (OperatingSystem.IsLinux() && LinuxFileSafety.VerifyOrdinaryEntry(directory) && !Directory.Exists(directory))
+                throw new IOException($"Portable state path is not a directory: {directory}");
+            Directory.CreateDirectory(directory);
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            foreach (var file in new[] { ConfigFile, StateDbFile, StateDbFile + "-wal", StateDbFile + "-shm",
+                         SecretKeyFile, CliProfileFile, HostLockFile, Path.Combine(DataDir, "host.lock") })
+                if (LinuxFileSafety.VerifyOrdinaryEntry(file) && !File.Exists(file))
+                    throw new IOException($"Portable state path is not a regular file: {file}");
+        }
     }
 
     public string GetSessionDir(string sessionId)

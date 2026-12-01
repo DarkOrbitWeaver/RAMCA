@@ -42,3 +42,7 @@ Standalone generic x86-64 Linux test: cc with -O2 -Wall -Wextra -Werror succeede
 ## Build fallback
 
 If GitHub Actions is unavailable, a developer may run bash scripts/build-linux.sh from a source checkout in a Linux development environment with the .NET 10 SDK, a C compiler, Git and Python 3. On Bazzite, use a development container (such as Toolbox or Distrobox) rather than layering SDK packages onto the host. The script runs Linux tests, publishes the self-contained application, checks the complete registry and published MCP smoke test, then archives the result. It is not required for running a successful release archive. It does not qualify Windows or real Bazzite desktop/hardware behavior.
+
+### Files and privilege boundary
+
+The Linux file tools reject special files (named pipes, sockets and device nodes), all symlinks inside the workspace and multiply-linked regular files. Use ordinary source files for tool-managed editing. Trusted ancestor aliases are pinned when the owner adds a workspace, so an alias retarget requires local re-trust. Ordinary shell access remains owner-trusted rather than sandboxed; it can still read or modify user-owned resources and contact user-authorized services. Some container or sandbox utilities that require setuid helpers may refuse to run under no_new_privs; use the normal local launcher for those cases rather than disabling the privilege boundary.

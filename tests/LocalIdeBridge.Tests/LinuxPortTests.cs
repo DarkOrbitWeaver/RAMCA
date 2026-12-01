@@ -54,6 +54,55 @@ public sealed class LinuxPortTests
     }
 
     [Fact]
+    public async Task TrustedAncestorCannotRetargetWorkspace()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        await using var sandbox = await TestSandbox.CreateAsync(startListener: false);
+        var alias = Path.Combine(sandbox.BaseDir, "home");
+        var first = Path.Combine(sandbox.OutsideDir, "first");
+        var second = Path.Combine(sandbox.OutsideDir, "second");
+        Directory.CreateDirectory(Path.Combine(first, "project"));
+        Directory.CreateDirectory(Path.Combine(second, "project"));
+        Directory.CreateSymbolicLink(alias, first);
+        var project = Path.Combine(alias, "project");
+        sandbox.Config.AddTrustedWorkspace(project, "aliased");
+        sandbox.Host.Guard.ValidateTrustableDirectory(project);
+        Directory.Delete(alias);
+        Directory.CreateSymbolicLink(alias, second);
+        Assert.Throws<WorkspaceViolationException>(() => sandbox.Host.Guard.ValidateTrustableDirectory(project));
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
+    private static extern int MakeFifo(string path, uint mode);
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    private static extern int MakeHardLink(string source, string destination);
+
+    [Fact]
+    public async Task SpecialFilesAndHardLinksAreRejectedBeforeOpening()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        await using var sandbox = await TestSandbox.CreateAsync(startListener: false);
+        var fifo = Path.Combine(sandbox.WorkspaceDir, "pipe");
+        var link = Path.Combine(sandbox.WorkspaceDir, "linked.txt");
+        Assert.Equal(0, MakeFifo(fifo, 384));
+        Assert.Equal(0, MakeHardLink(Path.Combine(sandbox.OutsideDir, "private.txt"), link));
+        Assert.Throws<WorkspaceViolationException>(() => sandbox.Host.Guard.ResolvePath("pipe"));
+        Assert.Throws<WorkspaceViolationException>(() => sandbox.Host.Guard.ResolvePath("linked.txt"));
+        Assert.False(sandbox.Host.Guard.IsSafeEntryInsideWorkspace(sandbox.WorkspaceDir, fifo));
+        Assert.False(sandbox.Host.Guard.IsSafeEntryInsideWorkspace(sandbox.WorkspaceDir, link));
+    }
+
+    [Fact]
+    public async Task MissingExecutableDoesNotFallBackToAmbientPath()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        const string name = "ramca-missing-tool-78ea9b31";
+        await using var sandbox = await TestSandbox.CreateAsync(c => c.Autonomy.AllowedExecutables.Add(name), startListener: false);
+        await Assert.ThrowsAsync<FileNotFoundException>(() => sandbox.Host.Runner.RunAsync("test", name, []));
+    }
+
+    [Fact]
     public async Task NativeSupervisorPreservesArgumentsAndExitCode()
     {
         if (!OperatingSystem.IsLinux()) return;

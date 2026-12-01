@@ -38,8 +38,9 @@ public sealed partial class CredentialStore
     {
         lock (_sync)
         {
-            if (OperatingSystem.IsLinux() && new FileInfo(_paths.SecretKeyFile).LinkTarget is not null)
-                throw new IOException("RAMCA access key must not be a symbolic link.");
+            if (OperatingSystem.IsLinux() && LinuxFileSafety.VerifyOrdinaryEntry(_paths.SecretKeyFile) &&
+                !File.Exists(_paths.SecretKeyFile))
+                throw new IOException("RAMCA access key must be a regular file.");
             if (File.Exists(_paths.SecretKeyFile))
             {
                 if (OperatingSystem.IsLinux()) RestrictFilePermissions(_paths.SecretKeyFile);
@@ -118,7 +119,15 @@ public sealed partial class CredentialStore
             try
             {
                 // A deleted credential file must revoke the cached key, not leave it valid.
-                if (!File.Exists(_paths.SecretKeyFile))
+                if ((OperatingSystem.IsLinux() && !LinuxFileSafety.VerifyOrdinaryEntry(_paths.SecretKeyFile)) ||
+                    !File.Exists(_paths.SecretKeyFile))
+                {
+                    _currentHash = [];
+                    return;
+                }
+                if (OperatingSystem.IsLinux() && (File.GetUnixFileMode(_paths.SecretKeyFile) &
+                    (UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+                     UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute)) != 0)
                 {
                     _currentHash = [];
                     return;

@@ -311,7 +311,7 @@ public static class WorkspaceTools
         yield return new ToolDefinition(
             Name: "tool_doctor",
             Category: "workspace",
-            Description: "Verifies installed developer toolchains (dotnet, git, PowerShell, MSBuild, optional tunnels) and reports NAT/CGNAT/TLS network diagnostics.",
+            Description: "Detects platform developer tools, optional tunnels and Linux diagnostic utilities; reports NAT/CGNAT/TLS network diagnostics.",
             IsReadOnly: true,
             IsIdempotent: true,
             SideEffects: "Runs quick --version checks on installed tools.",

@@ -616,9 +616,12 @@ public sealed partial class ProcessRunner
     {
         var pathEnv = Environment.GetEnvironmentVariable("PATH");
         if (string.IsNullOrWhiteSpace(pathEnv)) return null;
+        if (OperatingSystem.IsLinux() && (exeName.Contains('/') || string.IsNullOrWhiteSpace(exeName)))
+            return null;
         foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
-            var found = FindInDirectory(dir.Trim(), exeName);
+            if (OperatingSystem.IsLinux() && !Path.IsPathFullyQualified(dir)) continue;
+            var found = FindInDirectory(OperatingSystem.IsLinux() ? dir : dir.Trim(), exeName);
             if (found is not null) return found;
         }
         return null;

@@ -35,6 +35,9 @@ public sealed class AppConfig
 
     public static AppConfig Load(PortablePaths paths)
     {
+        if (OperatingSystem.IsLinux() && LinuxFileSafety.VerifyOrdinaryEntry(paths.ConfigFile) &&
+            !File.Exists(paths.ConfigFile))
+            throw new IOException("RAMCA configuration must be a regular file.");
         if (!File.Exists(paths.ConfigFile))
             return new AppConfig();
 
@@ -168,7 +171,13 @@ public sealed class AutonomySettings
     [
         "dotnet", "git", "msbuild", "vstest.console",
         "powershell", "pwsh", "cmd",
-        "npm", "npx", "node", "nuget", "csc"
+        "npm", "npx", "node", "nuget", "csc",
+        .. (OperatingSystem.IsLinux() ? new[] {
+            "bash", "sh", "python3", "python", "cc", "gcc", "clang", "make", "cmake", "ninja",
+            "lsusb", "lsblk", "findmnt", "df", "du", "free", "lspci", "uname", "ip",
+            "journalctl", "systemctl", "wpctl", "pactl", "aplay", "arecord", "udevadm",
+            "nvidia-smi", "flatpak", "rpm-ostree", "bootc", "distrobox", "toolbox", "wine"
+        } : Array.Empty<string>())
     ];
 
     public List<string> BlockedCommandPatterns { get; set; } =
