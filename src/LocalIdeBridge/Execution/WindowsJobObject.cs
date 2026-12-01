@@ -6,11 +6,9 @@ using System.Runtime.Versioning;
 namespace LocalIdeBridge.Execution;
 
 /// <summary>
-/// Guarantees that every LocalIdeBridge-owned child process (builds, tests, shells, tunnels)
-/// terminates when cancelled or when the host exits—even after forced termination or crash.
-/// On Windows 11, binds all child processes to a kernel Job Object configured with
-/// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE. On Unix test hosts, applies Linux PR_SET_PDEATHSIG
-/// awareness plus whole-process-tree termination.
+/// Tracks owned commands and tunnels. Windows uses a kernel Job Object;
+/// Linux uses a pidfd-monitoring native launcher and a dedicated process group.
+/// Process groups are lifetime management, not a sandbox for hostile executables.
 /// </summary>
 public sealed class ChildProcessSupervisor : IDisposable
 {
@@ -30,6 +28,27 @@ public sealed class ChildProcessSupervisor : IDisposable
                 throw new InvalidOperationException("Windows Job Object unavailable; refusing unsupervised command execution.");
         }
     }
+
+    private static string LinuxLauncher => Path.Combine(AppContext.BaseDirectory, "ramca-supervise");
+
+    public static void PrepareStart(ProcessStartInfo info)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        if (!File.Exists(LinuxLauncher))
+            throw new FileNotFoundException("Linux process supervisor is missing. Rebuild or re-extract RAMCA.", LinuxLauncher);
+        if (!string.IsNullOrEmpty(info.Arguments))
+            throw new InvalidOperationException("Linux supervised execution requires ArgumentList.");
+        var executable = info.FileName;
+        var args = info.ArgumentList.ToArray();
+        info.FileName = LinuxLauncher;
+        info.ArgumentList.Clear();
+        info.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        info.ArgumentList.Add(executable);
+        foreach (var arg in args) info.ArgumentList.Add(arg);
+    }
+
+    [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
+    private static extern int SendSignal(int pid, int signal);
 
     public void Register(Process process)
     {
@@ -98,7 +117,12 @@ public sealed class ChildProcessSupervisor : IDisposable
         {
             if (!process.HasExited)
             {
-                process.Kill(entireProcessTree: true);
+                // Let the Linux launcher clean its group before forcibly killing it.
+                if (OperatingSystem.IsLinux() &&
+                    string.Equals(process.StartInfo.FileName, LinuxLauncher, StringComparison.Ordinal) &&
+                    SendSignal(process.Id, 15) == 0 && process.WaitForExit(3000))
+                    return;
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
                 process.WaitForExit(3000);
             }
         }

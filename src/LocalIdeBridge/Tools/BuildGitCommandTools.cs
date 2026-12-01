@@ -27,15 +27,15 @@ public static class BuildGitCommandTools
         yield return new ToolDefinition(
             Name: "run_command",
             Category: "execution",
-            Description: "Executes an approved developer executable or PowerShell command inside the trusted workspace with timeout, cancellation, structured metadata, and on-demand log reference.",
+            Description: "Executes an approved executable or native shell command inside the trusted workspace with timeout, cancellation, structured metadata, and on-demand log reference.",
             IsReadOnly: false,
             IsIdempotent: false,
             SideEffects: "Executes a supervised child process inside the workspace (terminated automatically on timeout, cancellation, or host exit).",
             Parameters:
             [
-                new("command", "string", "PowerShell script/command text (when executable is omitted) or executable name/workspace-relative binary path.", Required: true),
+                new("command", "string", "Shell script/command text (when useShell is true) or executable name/workspace-relative binary path.", Required: true),
                 new("arguments", "array", "Optional argument array when invoking an executable directly instead of a shell script.", ItemsSchema: new JsonObject { ["type"] = "string" }),
-                new("useShell", "boolean", "Execute 'command' via PowerShell (pwsh/powershell on Windows, pwsh/bash fallback elsewhere).", Default: false),
+                new("useShell", "boolean", "Execute 'command' via PowerShell (PowerShell on Windows, Bash/sh on Linux).", Default: false),
                 new("allowWorkspaceExecutable", "boolean", "Permit executing a compiled binary located strictly inside the active workspace.", Default: false),
                 new("workingDirectory", "string", "Optional relative subdirectory inside the active workspace."),
                 new("timeoutSeconds", "integer", "Execution timeout in seconds (clamped to config resources.maxCommandTimeoutSeconds).")

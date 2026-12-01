@@ -1,0 +1,58 @@
+name: RAMCA Linux port qualification
+on:
+  push:
+    branches: [linux-port]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore LocalIdeBridge.sln --nologo
+      - run: dotnet build LocalIdeBridge.sln -c Release --no-restore --nologo -warnaserror
+      - run: dotnet test LocalIdeBridge.sln -c Release --no-build --logger 'trx;LogFilePrefix=ramca' --results-directory ./test-results --nologo
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qualification-${{ matrix.os }}
+          path: test-results/**/*.trx
+          if-no-files-found: ignore
+  package:
+    needs: qualify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet publish src/LocalIdeBridge/LocalIdeBridge.csproj -c Release -r linux-x64 --self-contained true -o dist/RAMCA
+      - name: Prepare portable folder
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/launch-linux.sh dist/RAMCA/launch.sh
+          cp -r docs dist/RAMCA/
+          cp config.example.json dist/RAMCA/
+          chmod +x dist/RAMCA/LocalIdeBridge dist/RAMCA/ramca-supervise dist/RAMCA/launch.sh
+          dist/RAMCA/LocalIdeBridge --version
+          tar -C dist -czf RAMCA-linux-x64.tar.gz RAMCA
+          sha256sum RAMCA-linux-x64.tar.gz > RAMCA-linux-x64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RAMCA-linux-x64
+          path: |
+            RAMCA-linux-x64.tar.gz
+            RAMCA-linux-x64.tar.gz.sha256

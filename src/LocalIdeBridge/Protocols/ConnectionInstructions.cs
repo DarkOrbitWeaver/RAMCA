@@ -48,7 +48,7 @@ public sealed class ConnectionInstructions
         sb.AppendLine("# LocalIdeBridge — AI Agent Connection Instructions");
         sb.AppendLine();
         sb.AppendLine("## Purpose");
-        sb.AppendLine("LocalIdeBridge exposes authenticated software-engineering tools inside a trusted workspace on the user's Windows PC (file search, Roslyn C# semantic intelligence, atomic editing/unified-diff patching, dotnet/MSBuild builds, TRX test execution, local Git operations, async jobs, and DAG workflows).");
+        sb.AppendLine("LocalIdeBridge exposes authenticated software-engineering tools inside a trusted workspace on the user's computer (file search, Roslyn C# semantic intelligence, atomic editing/unified-diff patching, dotnet/MSBuild builds, TRX test execution, local Git operations, async jobs, and DAG workflows).");
         sb.AppendLine();
         sb.AppendLine("## Endpoints & Protocols");
         sb.AppendLine($"- **Primary (MCP Streamable HTTP):** `{mcpUrl}`");
@@ -179,15 +179,17 @@ public sealed class ConnectionInstructions
                 {
                     var found = ProcessRunner.FindOnPath(cmd);
                     if (found is null) continue;
-                    using var proc = Process.Start(new ProcessStartInfo
+                    var psi = new ProcessStartInfo
                     {
                         FileName = found,
                         UseShellExecute = false,
                         CreateNoWindow = true,
-                        RedirectStandardInput = true
-                    });
+                        RedirectStandardInput = true,
+                        StandardInputEncoding = new UTF8Encoding(false)
+                    };
+                    foreach (var a in args) psi.ArgumentList.Add(a);
+                    using var proc = Process.Start(psi);
                     if (proc is null) continue;
-                    foreach (var a in args) proc.StartInfo.ArgumentList.Add(a);
                     proc.StandardInput.Write(text);
                     proc.StandardInput.Close();
                     if (proc.WaitForExit(2000) && proc.ExitCode == 0)

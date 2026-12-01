@@ -57,6 +57,8 @@ public sealed class PortablePaths
     {
         Directory.CreateDirectory(RootDir);
         Directory.CreateDirectory(DataDir);
+        if (OperatingSystem.IsLinux())
+            File.SetUnixFileMode(DataDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Directory.CreateDirectory(SessionsDir);
         Directory.CreateDirectory(LogsDir);
         Directory.CreateDirectory(CacheDir);

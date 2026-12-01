@@ -149,7 +149,8 @@ public sealed partial class ProcessRunner
         if (!string.IsNullOrWhiteSpace(_config.Connection.TlsCertPasswordEnvVar))
             psi.Environment.Remove(_config.Connection.TlsCertPasswordEnvVar);
 
-        // On Linux/macOS test hosts, wrap long child execution cleanly; on Windows, Job Objects kill the full tree.
+        // Linux uses a dedicated process group monitored against the host lifetime.
+        ChildProcessSupervisor.PrepareStart(psi);
         using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
         if (!proc.Start())
             throw new InvalidOperationException($"Failed to start process '{executable}'.");
@@ -322,7 +323,7 @@ public sealed partial class ProcessRunner
             // Let Windows resolve its inbox PowerShell normally if PATH is incomplete.
             return "powershell.exe";
         }
-        return FindOnPath("pwsh") ?? FindOnPath("bash") ?? "/bin/sh";
+        return FindOnPath("bash") ?? FindOnPath("sh") ?? throw new FileNotFoundException("No native shell (bash or sh) found on PATH.");
     }
 
     private static async Task<string> DrainProbeAsync(StreamReader reader)
@@ -618,7 +619,9 @@ public sealed partial class ProcessRunner
         {
             if (!Directory.Exists(dir)) return null;
             var direct = Path.Combine(dir, exeName);
-            if (File.Exists(direct)) return direct;
+            if (File.Exists(direct) && (OperatingSystem.IsWindows() ||
+                (File.GetUnixFileMode(direct) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0))
+                return Path.GetFullPath(direct);
             if (OperatingSystem.IsWindows() && !Path.HasExtension(exeName))
             {
                 foreach (var ext in new[] { ".exe", ".cmd", ".bat" })

@@ -17,6 +17,15 @@ public static class Program
             try { cts.Cancel(); } catch { }
         };
 
+        using var terminate = OperatingSystem.IsLinux()
+            ? System.Runtime.InteropServices.PosixSignalRegistration.Create(
+                System.Runtime.InteropServices.PosixSignal.SIGTERM, context =>
+                {
+                    context.Cancel = true;
+                    cts.Cancel();
+                })
+            : null;
+
         var explicitHome = SetupWizard.GetOpt(args, "--home");
         var paths = new PortablePaths(explicitHome);
 

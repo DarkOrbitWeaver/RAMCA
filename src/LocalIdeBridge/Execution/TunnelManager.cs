@@ -121,6 +121,7 @@ public sealed partial class TunnelManager : IDisposable
             RedirectStandardInput = true
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
+        ChildProcessSupervisor.PrepareStart(psi);
 
         var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
         if (!proc.Start())
@@ -261,6 +262,7 @@ public sealed partial class TunnelManager : IDisposable
             psi.ArgumentList.Add("--profile-file");
             psi.ArgumentList.Add(profile);
             psi.Environment["CONTROL_PLANE_API_KEY"] = key;
+            ChildProcessSupervisor.PrepareStart(psi);
 
             var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
             if (!proc.Start()) throw new InvalidOperationException("Could not start OpenAI tunnel-client.");

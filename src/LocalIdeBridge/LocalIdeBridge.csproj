@@ -11,7 +11,7 @@
     <LangVersion>latest</LangVersion>
     <Version>1.0.0</Version>
     <Product>LocalIdeBridge</Product>
-    <Description>Lightweight portable Windows 11 coding-agent workbench exposing MCP, HTTPS API, and CLI tools.</Description>
+    <Description>Lightweight portable cross-platform coding-agent workbench exposing MCP, HTTPS API, and CLI tools.</Description>
     <InvariantGlobalization>true</InvariantGlobalization>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
@@ -25,5 +25,21 @@
     <!-- Pin patched SQLitePCLRaw bundle so older transitive versions are not selected. -->
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.14" />
   </ItemGroup>
+
+  <!-- Build the small Linux lifetime bridge with the system C compiler. The
+       packaged application does not require a compiler or .NET SDK to launch. -->
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+    <LinuxSupervisorPath>$(MSBuildProjectDirectory)/obj/ramca-supervise</LinuxSupervisorPath>
+  </PropertyGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+    <Content Include="$(LinuxSupervisorPath)" Link="ramca-supervise"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildLinuxSupervisor" BeforeTargets="PrepareForBuild;GetCopyToOutputDirectoryItems;GetCopyToPublishDirectoryItems"
+          Condition="$([MSBuild]::IsOSPlatform('Linux'))"
+          Inputs="$(MSBuildProjectDirectory)/Native/ramca-supervise.c" Outputs="$(LinuxSupervisorPath)">
+    <MakeDir Directories="$(MSBuildProjectDirectory)/obj" />
+    <Exec Command="cc -O2 -Wall -Wextra -Werror -o &quot;$(LinuxSupervisorPath)&quot; &quot;$(MSBuildProjectDirectory)/Native/ramca-supervise.c&quot;" />
+  </Target>
 
 </Project>

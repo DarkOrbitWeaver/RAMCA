@@ -64,9 +64,9 @@ public static class ChatGptTunnelSetup
             return 2;
         }
 
-        if (!OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
         {
-            Console.Error.WriteLine("The integrated setup currently targets Windows. Other OS clients can use normal tunnel-client profiles.");
+            Console.Error.WriteLine("Integrated tunnel setup supports Windows and Linux.");
             return 2;
         }
 
@@ -102,6 +102,11 @@ public static class ChatGptTunnelSetup
         var binary = FindBinary(paths);
         if (binary is null)
         {
+            if (OperatingSystem.IsLinux())
+            {
+                Console.Error.WriteLine("Install the official Linux tunnel-client in RAMCA/tools/tunnel-client/tunnel-client, make it executable, and retry. Automatic installation is Windows-only.");
+                return 2;
+            }
             Console.WriteLine("Downloading verified official tunnel-client for Windows x64...");
             try { binary = InstallOfficialClientAsync(paths).GetAwaiter().GetResult(); }
             catch (Exception ex)
@@ -198,16 +203,17 @@ public static class ChatGptTunnelSetup
 
     public static string? FindBinary(PortablePaths paths)
     {
-        var nested = Path.Combine(paths.ToolsDir, "tunnel-client", "tunnel-client.exe");
+        var name = OperatingSystem.IsWindows() ? "tunnel-client.exe" : "tunnel-client";
+        var nested = Path.Combine(paths.ToolsDir, "tunnel-client", name);
         if (File.Exists(nested)) return nested;
-        var direct = Path.Combine(paths.ToolsDir, "tunnel-client.exe");
+        var direct = Path.Combine(paths.ToolsDir, name);
         if (File.Exists(direct)) return direct;
         // Also support a source checkout with a published app in its /portable child.
         // Both locations remain explicitly inside the user's chosen RAMCA installation.
         if (Path.GetFileName(paths.RootDir).Equals("portable", StringComparison.OrdinalIgnoreCase))
         {
             var checkoutTools = Path.Combine(Directory.GetParent(paths.RootDir)!.FullName,
-                "tools", "tunnel-client", "tunnel-client.exe");
+                "tools", "tunnel-client", name);
             if (File.Exists(checkoutTools)) return checkoutTools;
         }
         return null; // Never launch an arbitrary binary from PATH for remote access.
@@ -245,6 +251,11 @@ public static class ChatGptTunnelSetup
 
     private static void RestrictToCurrentWindowsUser(string path)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            return;
+        }
         // Match RAMCA's existing portable secret.key ACL policy. Do not announce success if ACL tightening fails.
         using var proc = Process.Start(new ProcessStartInfo
         {
