@@ -83,36 +83,38 @@ public sealed class ConnectionInstructions
     }
 
     public string BuildClientTemplate(string clientName)
-        => BuildClientTemplateOffline(clientName, GetEffectiveBaseUrl(), Environment.ProcessPath ?? @"C:\LocalIdeBridge\LocalIdeBridge.exe");
+        => BuildClientTemplateOffline(clientName, GetEffectiveBaseUrl(), Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "LocalIdeBridge.exe" : "LocalIdeBridge"));
 
     // Safe to call from the CLI while a separate host owns the portable state.
     public static string BuildClientTemplateOffline(string clientName, string baseUrl, string exePath)
     {
         var mcpUrl = $"{baseUrl}/mcp";
+        var windows = OperatingSystem.IsWindows();
+        var envVar = windows ? "$env:LOCALIDEBRIDGE_KEY" : "$LOCALIDEBRIDGE_KEY";
         return clientName.Trim().ToLowerInvariant() switch
         {
             "codex" => $"""
                 # OpenAI Codex CLI (~/.codex/config.toml)
-                # First set environment variable: $env:LOCALIDEBRIDGE_KEY = "<paste-key-from-Copy-Key>"
+                # First set the LOCALIDEBRIDGE_KEY environment variable using your client's secret configuration.
                 [mcp_servers.localidebridge]
                 url = "{mcpUrl}"
                 bearer_token_env_var = "LOCALIDEBRIDGE_KEY"
                 """,
 
             "claude-code" => $"""
-                # Claude Code (PowerShell)
-                # Replace $env:LOCALIDEBRIDGE_KEY in your session first via Copy Key:
-                claude mcp add --transport http localidebridge "{mcpUrl}" --header "Authorization: Bearer $env:LOCALIDEBRIDGE_KEY"
+                # Claude Code ({(windows ? "PowerShell" : "Bash")})
+                # Set LOCALIDEBRIDGE_KEY in your local environment via Copy Key:
+                claude mcp add --transport http localidebridge "{mcpUrl}" --header "Authorization: Bearer {envVar}"
                 """,
 
             "claude-desktop" => $$"""
-                // Claude Desktop local stdio config (%APPDATA%\Claude\claude_desktop_config.json)
+                // Claude Desktop local stdio config (where supported by your client/OS)
                 // Runs LocalIdeBridge directly over stdio with no public network exposure:
                 {
                   "mcpServers": {
                     "localidebridge": {
-                      "command": "{{exePath.Replace("\\", "\\\\")}}",
-                      "args": ["mcp-stdio", "--home", "{{AppContext.BaseDirectory.TrimEnd('\\', '/').Replace("\\", "\\\\")}}"]
+                      "command": {{System.Text.Json.JsonSerializer.Serialize(exePath)}},
+                      "args": ["mcp-stdio", "--home", {{System.Text.Json.JsonSerializer.Serialize(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory))}}]
                     }
                   }
                 }
@@ -134,7 +136,12 @@ public sealed class ConnectionInstructions
                 }
                 """,
 
-            "http" or "curl" => $$"""
+            "http" or "curl" when !windows => $"""
+                # Authenticated HTTP API example (Bash)
+                curl --fail-with-body -X POST "{{baseUrl}}/api/v1/tools/workspace_status/invoke" -H "Authorization: Bearer $LOCALIDEBRIDGE_KEY" -H "Content-Type: application/json" -d '{}'
+                """,
+
+            "http" or "curl" => $"""
                 # Authenticated HTTP API example (PowerShell)
                 $headers = @{ Authorization = "Bearer $env:LOCALIDEBRIDGE_KEY" }
                 Invoke-RestMethod -Uri "{{baseUrl}}/api/v1/tools/workspace_status/invoke" -Method Post -Headers $headers -ContentType "application/json" -Body "{}"

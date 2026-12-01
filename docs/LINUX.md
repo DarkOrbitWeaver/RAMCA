@@ -15,7 +15,7 @@ No SDK, package layering, system service, root account, SELinux changes or Secur
 
 ## Connection
 
-For the existing custom MCP connection use the same authenticated /mcp endpoint contract. Cloudflare quick tunnels require an official executable named cloudflared in tools/ or on PATH, and the usual tunnel configuration. Do not expose an unprotected listener. For the private OpenAI tunnel, put the official Linux tunnel-client in tools/tunnel-client/tunnel-client and make it executable; then use C or connect-chatgpt. Automatic verified download is Windows-only. Reconnect using the existing tunnel ID; do not copy runtime API keys into chat.
+For the existing custom MCP connection use the same authenticated /mcp endpoint contract. Cloudflare quick tunnels require an official executable named cloudflared in tools/ or on PATH, and the usual tunnel configuration. Do not expose an unprotected listener. For the private OpenAI tunnel, use C or connect-chatgpt. The x64 Linux client is downloaded on demand from the same pinned official v0.0.21 release as Windows and verified against the published SHA-256 before extraction. If download is unavailable, put the official executable in tools/tunnel-client/tunnel-client and make it executable. Reconnect using the existing tunnel ID; do not copy runtime API keys into chat.
 
 Clipboard uses wl-copy under Wayland or xclip under X11 when installed. If unavailable, I saves instructions under data/ and E shows the endpoint; K identifies the local secret file. Keep credentials private.
 

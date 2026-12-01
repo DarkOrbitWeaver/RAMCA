@@ -102,17 +102,12 @@ public static class ChatGptTunnelSetup
         var binary = FindBinary(paths);
         if (binary is null)
         {
-            if (OperatingSystem.IsLinux())
-            {
-                Console.Error.WriteLine("Install the official Linux tunnel-client in RAMCA/tools/tunnel-client/tunnel-client, make it executable, and retry. Automatic installation is Windows-only.");
-                return 2;
-            }
-            Console.WriteLine("Downloading verified official tunnel-client for Windows x64...");
+            Console.WriteLine($"Downloading verified official tunnel-client for {(OperatingSystem.IsWindows() ? "Windows" : "Linux")} x64...");
             try { binary = InstallOfficialClientAsync(paths).GetAwaiter().GetResult(); }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"Could not install tunnel-client: {ex.Message}");
-                Console.Error.WriteLine("You can still extract the official Windows x64 ZIP into RAMCA/tools/tunnel-client/ and retry.");
+                Console.Error.WriteLine("You can still extract the matching official x64 ZIP into RAMCA/tools/tunnel-client/ and retry. On Linux, make tunnel-client executable.");
                 return 2;
             }
         }
@@ -134,21 +129,32 @@ public static class ChatGptTunnelSetup
 
     /// <summary>
     /// First-run convenience download only. Never execute an unverified binary.
-    /// The pinned SHA-256 belongs to the official OpenAI v0.0.21 windows-amd64 release asset.
+    /// SHA-256 values are pinned to the official OpenAI v0.0.21 Windows and Linux amd64 release assets.
     /// </summary>
     public static async Task<string> InstallOfficialClientAsync(PortablePaths paths, CancellationToken ct = default)
     {
-        if (!OperatingSystem.IsWindows() || System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture !=
-            System.Runtime.InteropServices.Architecture.X64)
-            throw new PlatformNotSupportedException("Automatic tunnel-client installation supports Windows x64 only.");
+        if ((!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) ||
+            System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.X64)
+            throw new PlatformNotSupportedException("Automatic tunnel-client installation supports Windows and Linux x64.");
 
-        const string url = "https://github.com/openai/tunnel-client/releases/download/v0.0.21/tunnel-client-v0.0.21-windows-amd64.zip";
-        const string sha = "2faf80ae62b58485fcef534cd3f78cd8b82e71cb04d14c2a5c73dbb4eb6c575a";
+        const string release = "https://github.com/openai/tunnel-client/releases/download/v0.0.21/tunnel-client-v0.0.21-";
+        var windows = OperatingSystem.IsWindows();
+        var url = release + (windows ? "windows-amd64.zip" : "linux-amd64.zip");
+        var sha = windows
+            ? "2faf80ae62b58485fcef534cd3f78cd8b82e71cb04d14c2a5c73dbb4eb6c575a"
+            : "9e91a539e3ae1c436d499f216a1d7514b3c86cc7779032f41b2a05821d74b03a";
+        var executableName = windows ? "tunnel-client.exe" : "tunnel-client";
         var destinationDir = Path.Combine(paths.ToolsDir, "tunnel-client");
-        var destination = Path.Combine(destinationDir, "tunnel-client.exe");
-        if (File.Exists(destination)) return destination;
+        var destination = Path.Combine(destinationDir, executableName);
+        if (File.Exists(destination))
+        {
+            if (!IsUsableBinary(destination)) throw new IOException("Existing tunnel-client is not executable; repair its permissions or remove it locally before retrying.");
+            return destination;
+        }
 
         paths.EnsureDirectories();
+        if (OperatingSystem.IsLinux() && LinuxFileSafety.VerifyOrdinaryEntry(destinationDir) && !Directory.Exists(destinationDir))
+            throw new IOException("Invalid portable tunnel-client directory.");
         Directory.CreateDirectory(destinationDir);
         var archivePath = Path.Combine(paths.TempDir, $"tunnel-client-{Guid.NewGuid():N}.zip");
         var stagingExe = Path.Combine(destinationDir, $".tunnel-client-{Guid.NewGuid():N}.tmp");
@@ -183,14 +189,16 @@ public static class ChatGptTunnelSetup
             using (var zip = ZipFile.OpenRead(archivePath))
             {
                 var entry = zip.Entries.SingleOrDefault(e =>
-                    string.Equals(Path.GetFileName(e.FullName), "tunnel-client.exe", StringComparison.OrdinalIgnoreCase));
+                    string.Equals(Path.GetFileName(e.FullName), executableName, windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
                 if (entry is null || entry.Length is <= 0 or > 120L * 1024 * 1024)
-                    throw new InvalidDataException("Verified archive does not contain the expected tunnel-client.exe.");
+                    throw new InvalidDataException($"Verified archive does not contain the expected {executableName}.");
                 await using var input = entry.Open();
                 await using var output = new FileStream(stagingExe, FileMode.CreateNew, FileAccess.Write,
                     FileShare.None, 81920, FileOptions.Asynchronous);
                 await input.CopyToAsync(output, ct).ConfigureAwait(false);
             }
+            if (OperatingSystem.IsLinux())
+                File.SetUnixFileMode(stagingExe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             File.Move(stagingExe, destination, overwrite: false);
             return destination;
         }
@@ -205,18 +213,27 @@ public static class ChatGptTunnelSetup
     {
         var name = OperatingSystem.IsWindows() ? "tunnel-client.exe" : "tunnel-client";
         var nested = Path.Combine(paths.ToolsDir, "tunnel-client", name);
-        if (File.Exists(nested)) return nested;
+        if (IsUsableBinary(nested)) return nested;
         var direct = Path.Combine(paths.ToolsDir, name);
-        if (File.Exists(direct)) return direct;
+        if (IsUsableBinary(direct)) return direct;
         // Also support a source checkout with a published app in its /portable child.
         // Both locations remain explicitly inside the user's chosen RAMCA installation.
         if (Path.GetFileName(paths.RootDir).Equals("portable", StringComparison.OrdinalIgnoreCase))
         {
             var checkoutTools = Path.Combine(Directory.GetParent(paths.RootDir)!.FullName,
                 "tools", "tunnel-client", name);
-            if (File.Exists(checkoutTools)) return checkoutTools;
+            if (IsUsableBinary(checkoutTools)) return checkoutTools;
         }
         return null; // Never launch an arbitrary binary from PATH for remote access.
+    }
+
+    private static bool IsUsableBinary(string path)
+    {
+        if (!File.Exists(path)) return false;
+        if (!OperatingSystem.IsLinux()) return true;
+        LinuxFileSafety.VerifyOrdinaryEntry(path);
+        return (File.GetUnixFileMode(path) &
+            (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
     }
 
     /// <summary>Writes a profile containing no plaintext API key. Local MCP header uses a file reference.</summary>
@@ -251,11 +268,13 @@ public static class ChatGptTunnelSetup
 
     private static void RestrictToCurrentWindowsUser(string path)
     {
-        if (!OperatingSystem.IsWindows())
+        if (OperatingSystem.IsLinux())
         {
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             return;
         }
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Unsupported tunnel credential permissions platform.");
         // Match RAMCA's existing portable secret.key ACL policy. Do not announce success if ACL tightening fails.
         using var proc = Process.Start(new ProcessStartInfo
         {
