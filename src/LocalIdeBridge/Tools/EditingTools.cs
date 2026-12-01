@@ -1776,6 +1776,13 @@ public static partial class EditingTools
 
             if (OperatingSystem.IsWindows())
                 File.Replace(staged, target, displaced, ignoreMetadataErrors: false);
+            else if (OperatingSystem.IsLinux())
+            {
+                File.SetUnixFileMode(staged, File.GetUnixFileMode(target));
+                // Atomic exchange captures the actual displaced inode without a missing-target window.
+                File.Move(staged, displaced, overwrite: false);
+                ExchangeLinuxFiles(displaced, target);
+            }
             else
             {
                 // Unix compatibility does not offer an atomic multi-name compare/
@@ -1804,6 +1811,11 @@ public static partial class EditingTools
             {
                 if (OperatingSystem.IsWindows())
                     File.Replace(displaced, target, savedPreimage, ignoreMetadataErrors: false);
+                else if (OperatingSystem.IsLinux())
+                {
+                    ExchangeLinuxFiles(displaced, target);
+                    File.Move(displaced, savedPreimage, overwrite: false);
+                }
                 else
                 {
                     File.Move(target, savedPreimage, overwrite: false);
@@ -1821,6 +1833,21 @@ public static partial class EditingTools
         {
             if (File.Exists(staged)) try { File.Delete(staged); } catch (IOException) { }
         }
+    }
+
+    // Linux renameat2(RENAME_EXCHANGE) is atomic on supported local filesystems.
+    // Unsupported filesystems fail closed; never fall back to a two-rename gap.
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "renameat2", SetLastError = true)]
+    private static extern int RenameExchange(int oldDir,
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string oldPath,
+        int newDir,
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string newPath,
+        uint flags);
+
+    private static void ExchangeLinuxFiles(string first, string second)
+    {
+        if (RenameExchange(-100, first, -100, second, 2) != 0)
+            throw new IOException($"Atomic Linux recovery exchange failed (errno {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}); recovery files retained.");
     }
 
     private static void RecoverTransaction(PortablePaths paths, WorkspaceGuard guard, PatchTransaction tx, StateDatabase db)

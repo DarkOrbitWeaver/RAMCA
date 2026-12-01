@@ -370,6 +370,9 @@ public sealed partial class ProcessRunner
             throw new WorkspaceViolationException("Executable name must not be empty.");
 
         var joinedCommand = executable + " " + string.Join(' ', arguments);
+        if (OperatingSystem.IsLinux() && Regex.IsMatch(joinedCommand,
+            @"(?i)(?:^|[\s;/|&])(?:sudo|pkexec|doas|su)(?:\s|$)"))
+            throw new WorkspaceViolationException("Administrative elevation is not available through ordinary agent commands. Request a locally reviewed administrative action.");
         foreach (var blocked in _config.Autonomy.BlockedCommandPatterns)
         {
             if (!string.IsNullOrWhiteSpace(blocked) &&
@@ -703,6 +706,17 @@ public sealed partial class ProcessRunner
             results.Add(new { tool = p.Name, installed = true, path, version });
         }
 
+        if (OperatingSystem.IsLinux())
+        {
+            // Presence checks only: do not start services, devices or containers during onboarding.
+            foreach (var tool in new[] { "bash", "flatpak", "rpm-ostree", "bootc", "distrobox", "toolbox",
+                         "wine", "lsusb", "udevadm", "wpctl", "pactl", "journalctl", "systemctl",
+                         "nvidia-smi", "wl-copy", "xclip" })
+            {
+                var path = FindOnPath(tool);
+                results.Add(new { tool, installed = path is not null, path, version = (string?)null });
+            }
+        }
         return results;
     }
 }

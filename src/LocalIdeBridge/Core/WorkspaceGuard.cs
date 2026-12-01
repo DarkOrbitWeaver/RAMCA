@@ -76,6 +76,7 @@ public sealed class WorkspaceGuard : IDisposable
             throw new WorkspaceViolationException("No active trusted workspace selected. Configure or select a trusted workspace first.");
         if (!Directory.Exists(ws))
             throw new WorkspaceViolationException($"Active workspace directory does not exist: {ws}");
+        ValidateTrustableDirectory(ws);
         return ws;
     }
 
@@ -114,17 +115,21 @@ public sealed class WorkspaceGuard : IDisposable
             (new DirectoryInfo(full).LinkTarget is not null ||
              (new DirectoryInfo(full).Attributes & FileAttributes.ReparsePoint) != 0))
             throw new WorkspaceViolationException("Workspace root cannot be a symbolic link/junction.");
-        var root = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        if (string.Equals(full, root, PathComparison))
+        var root = Path.GetPathRoot(full);
+        var canonical = OperatingSystem.IsLinux() ? ResolveLinuxDirectory(full) : full;
+        if (string.Equals(full, root, PathComparison) || string.Equals(canonical, Path.GetPathRoot(canonical), PathComparison))
             throw new WorkspaceViolationException("Refusing to trust an entire filesystem/drive root.");
 
         // A workspace must never contain or be contained by the portable application root.
         // The only exception is the explicit, isolated sandbox directory.
-        if (!IsEqualOrInside(full, _paths.SandboxDir) &&
-            (IsEqualOrInside(full, _paths.RootDir) || IsEqualOrInside(_paths.RootDir, full)))
+        var portableRoot = OperatingSystem.IsLinux() ? ResolveLinuxDirectory(_paths.RootDir) : _paths.RootDir;
+        var sandboxRoot = OperatingSystem.IsLinux() ? ResolveLinuxDirectory(_paths.SandboxDir) : _paths.SandboxDir;
+        if (!IsEqualOrInside(canonical, sandboxRoot) &&
+            (IsEqualOrInside(canonical, portableRoot) || IsEqualOrInside(portableRoot, canonical)))
             throw new WorkspaceViolationException("Refusing a workspace overlapping RAMCA's portable installation or secrets.");
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!string.IsNullOrWhiteSpace(home) && string.Equals(full, NormalizeRoot(home), PathComparison))
+        if (!string.IsNullOrWhiteSpace(home) &&
+            string.Equals(canonical, OperatingSystem.IsLinux() ? ResolveLinuxDirectory(home) : NormalizeRoot(home), PathComparison))
             throw new WorkspaceViolationException("Refusing to trust an entire user-profile directory.");
 
         string[] forbiddenPrefixes = OperatingSystem.IsWindows()
@@ -140,7 +145,7 @@ public sealed class WorkspaceGuard : IDisposable
         {
             if (string.IsNullOrWhiteSpace(forbidden)) continue;
             var normForbidden = NormalizeRoot(forbidden);
-            if (IsEqualOrInside(full, normForbidden))
+            if (IsEqualOrInside(full, normForbidden) || IsEqualOrInside(canonical, normForbidden))
                 throw new WorkspaceViolationException($"Refusing to trust protected operating system directory: {full}");
         }
     }
@@ -183,7 +188,10 @@ public sealed class WorkspaceGuard : IDisposable
         }
 
         var workspaceRoot = explicitWorkspace is not null ? NormalizeRoot(explicitWorkspace) : RequireActiveWorkspace();
-        var canonicalWorkspaceRoot = ResolveRealDirectory(workspaceRoot);
+        ValidateTrustableDirectory(workspaceRoot);
+        // Preserve the selected lexical root (/home on Bazzite may alias /var/home).
+        // Its canonical target has already been checked against protected directories.
+        var canonicalWorkspaceRoot = OperatingSystem.IsLinux() ? workspaceRoot : ResolveRealDirectory(workspaceRoot);
 
         string combined;
         if (Path.IsPathRooted(userPath))
@@ -196,7 +204,7 @@ public sealed class WorkspaceGuard : IDisposable
             combined = Path.GetFullPath(Path.Combine(canonicalWorkspaceRoot, userPath));
         }
 
-        combined = combined.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        combined = Path.TrimEndingDirectorySeparator(combined);
         if (!IsEqualOrInside(combined, canonicalWorkspaceRoot))
             throw new WorkspaceViolationException($"Path '{userPath}' escapes the trusted workspace boundary.");
 
@@ -259,7 +267,7 @@ public sealed class WorkspaceGuard : IDisposable
     {
         try
         {
-            var canonicalRoot = ResolveRealDirectory(workspaceRoot);
+            var canonicalRoot = OperatingSystem.IsLinux() ? NormalizeRoot(workspaceRoot) : ResolveRealDirectory(workspaceRoot);
             var safe = ResolvePath(entryPath, explicitWorkspace: canonicalRoot);
             return IsEqualOrInside(safe, canonicalRoot);
         }
@@ -294,7 +302,7 @@ public sealed class WorkspaceGuard : IDisposable
 
     public async Task<IDisposable> AcquireWriteLockAsync(string workspaceRoot, CancellationToken ct)
     {
-        var key = NormalizeRoot(workspaceRoot);
+        var key = OperatingSystem.IsLinux() ? ResolveLinuxDirectory(workspaceRoot) : NormalizeRoot(workspaceRoot);
         var sem = _writeLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
         await sem.WaitAsync(ct).ConfigureAwait(false);
         return new Releaser(sem);
@@ -304,7 +312,7 @@ public sealed class WorkspaceGuard : IDisposable
     {
         var rel = Path.GetRelativePath(workspaceRoot, fullPath);
         if (rel == ".") return "";
-        return rel.Replace('\\', '/');
+        return OperatingSystem.IsWindows() ? rel.Replace('\\', '/') : rel;
     }
 
     private static void VerifyNoReparseEscape(string canonicalWorkspaceRoot, string fullCandidatePath)
@@ -367,7 +375,7 @@ public sealed class WorkspaceGuard : IDisposable
         if (string.Equals(normCandidate, normRoot, PathComparison))
             return true;
 
-        var prefix = normRoot + Path.DirectorySeparatorChar;
+        var prefix = Path.EndsInDirectorySeparator(normRoot) ? normRoot : normRoot + Path.DirectorySeparatorChar;
         return normCandidate.StartsWith(prefix, PathComparison);
     }
 
@@ -380,7 +388,41 @@ public sealed class WorkspaceGuard : IDisposable
     }
 
     public static string NormalizeRoot(string path)
-        => Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+    // Resolve the nearest existing ancestor, including ancestor symlinks. This permits
+    // Bazzite's /home alias without allowing aliases into /etc or portable state.
+    private static string ResolveLinuxDirectory(string path)
+    {
+        var existing = NormalizeRoot(path);
+        var missing = new Stack<string>();
+        while (!Directory.Exists(existing))
+        {
+            if (File.Exists(existing) || new DirectoryInfo(existing).LinkTarget is not null)
+                throw new WorkspaceViolationException($"Not a safe directory: {existing}");
+            missing.Push(Path.GetFileName(existing));
+            existing = Path.GetDirectoryName(existing)
+                ?? throw new WorkspaceViolationException("Cannot resolve workspace ancestor.");
+        }
+        var pointer = RealPath(existing, IntPtr.Zero);
+        if (pointer == IntPtr.Zero)
+            throw new WorkspaceViolationException($"Cannot resolve directory: {existing}");
+        try
+        {
+            var result = System.Runtime.InteropServices.Marshal.PtrToStringUTF8(pointer)
+                ?? throw new WorkspaceViolationException("Cannot decode canonical directory.");
+            foreach (var segment in missing) result = Path.Combine(result, segment);
+            return NormalizeRoot(result);
+        }
+        finally { FreeRealPath(pointer); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "realpath", SetLastError = true)]
+    private static extern IntPtr RealPath(
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, IntPtr resolved);
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "free")]
+    private static extern void FreeRealPath(IntPtr pointer);
 
     private static string? SafeNormalize(string path)
     {

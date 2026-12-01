@@ -56,9 +56,15 @@ public sealed class PortablePaths
     public void EnsureDirectories()
     {
         Directory.CreateDirectory(RootDir);
-        Directory.CreateDirectory(DataDir);
         if (OperatingSystem.IsLinux())
-            File.SetUnixFileMode(DataDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        {
+            if (new DirectoryInfo(DataDir).LinkTarget is not null)
+                throw new IOException("Portable data directory must not be a symbolic link.");
+            const UnixFileMode privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            Directory.CreateDirectory(DataDir, privateMode);
+            File.SetUnixFileMode(DataDir, privateMode);
+        }
+        else Directory.CreateDirectory(DataDir);
         Directory.CreateDirectory(SessionsDir);
         Directory.CreateDirectory(LogsDir);
         Directory.CreateDirectory(CacheDir);

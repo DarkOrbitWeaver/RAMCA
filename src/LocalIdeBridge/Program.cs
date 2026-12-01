@@ -118,7 +118,7 @@ public static class Program
         var config = AppConfig.Load(paths);
 
         // Run compact first-launch setup wizard automatically on interactive launch if unconfigured.
-        if (!config.SetupCompleted && !File.Exists(paths.ConfigFile))
+        if (!config.SetupCompleted)
         {
             if (!headless && !Console.IsInputRedirected && !Console.IsOutputRedirected)
             {
@@ -128,6 +128,8 @@ public static class Program
             else
             {
                 var wsOpt = SetupWizard.GetOpt(args, "--workspace") ?? Path.Combine(paths.SandboxDir, "default-workspace");
+                using var setupGuard = new WorkspaceGuard(paths, config);
+                setupGuard.ValidateTrustableDirectory(wsOpt);
                 Directory.CreateDirectory(wsOpt);
                 config.AddTrustedWorkspace(wsOpt, setAsDefault: true);
                 config.SetupCompleted = true;
@@ -356,6 +358,28 @@ public static class Program
                 // Strictly excludes secrets and machine-specific certificate paths.
                 Console.Write(AppConfig.Load(paths).ExportShareableJson());
                 return 0;
+            case "import-settings":
+            {
+                if (args.Count != 2)
+                    throw new ArgumentException("Usage: LocalIdeBridge config import-settings <export.json>");
+                if (File.Exists(paths.ConfigFile))
+                    throw new IOException("Import requires a fresh portable folder without config.json.");
+                var source = new FileInfo(args[1]);
+                if (!source.Exists || source.Length > 1024 * 1024)
+                    throw new IOException("Settings export missing or larger than 1 MiB.");
+                var old = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(source.FullName), AppConfig.JsonOptions)
+                    ?? throw new IOException("Settings export is empty.");
+                var imported = new AppConfig
+                {
+                    Retention = old.Retention,
+                    Resources = old.Resources,
+                    Tui = old.Tui,
+                    Integrations = old.Integrations
+                };
+                imported.Save(paths);
+                Console.WriteLine("Imported preferences. Start RAMCA to select a Linux workspace and reconnect.");
+                return 0;
+            }
             case "reset":
             {
                 var fresh = new AppConfig();
@@ -370,7 +394,7 @@ public static class Program
                 return 0;
             }
             default:
-                Console.Error.WriteLine("Usage: LocalIdeBridge config [show | export | reset [--rotate-key]]");
+                Console.Error.WriteLine("Usage: LocalIdeBridge config [show | export | import-settings <export.json> | reset [--rotate-key]]");
                 return 2;
         }
     }
@@ -428,7 +452,7 @@ public static class Program
               LocalIdeBridge endpoint [--copy]        Display or copy the active MCP endpoint URL
               LocalIdeBridge key [status|copy|rotate] View masked key, copy secret key, or regenerate key
               LocalIdeBridge workspace [list|add|select|remove]
-              LocalIdeBridge config [show|export|reset]
+              LocalIdeBridge config [show|export|import-settings|reset]
               LocalIdeBridge doctor [--json]          Verify installed tools and diagnose NAT/CGNAT/TLS/port readiness
 
             Agent CLI Client:

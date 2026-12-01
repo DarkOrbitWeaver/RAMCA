@@ -1,0 +1,34 @@
+# RAMCA on Bazzite KDE (port candidate)
+
+**Not a qualified release yet.** Only use the archive after Linux and Windows qualification succeeds. Do not expose an unqualified development build to the internet.
+
+## Portable setup
+
+1. Open the linux-port GitHub Actions qualification run and download the RAMCA-linux-x64 artifact after a successful run.
+2. Verify the included SHA-256 checksum, extract the tar.gz into a user-owned directory (for example ~/Applications/RAMCA), and keep the entire folder together.
+3. Run ./launch.sh in Konsole. If necessary: chmod +x LocalIdeBridge ramca-supervise launch.sh.
+4. Select the workspace and connection mode in the existing wizard. Press E for endpoint, K for credential, I for connection instructions, Q to quit.
+
+No SDK, package layering, system service, root account, SELinux changes or Secure Boot changes are needed to launch the published host. Development tools are optional and detected by doctor. Bazzite's /home alias is checked against canonical protected paths.
+
+## Connection
+
+For the existing custom MCP connection use the same authenticated /mcp endpoint contract. Cloudflare quick tunnels require an official executable named cloudflared in tools/ or on PATH, and the usual tunnel configuration. Do not expose an unprotected listener. For the private OpenAI tunnel, put the official Linux tunnel-client in tools/tunnel-client/tunnel-client and make it executable; then use C or connect-chatgpt. Automatic verified download is Windows-only. Reconnect using the existing tunnel ID; do not copy runtime API keys into chat.
+
+Clipboard uses wl-copy under Wayland or xclip under X11 when installed. If unavailable, I saves instructions under data/ and E shows the endpoint; K identifies the local secret file. Keep credentials private.
+
+## Windows settings migration
+
+On Windows, use LocalIdeBridge.exe config export to create an export JSON. On Linux, before first setup, run ./launch.sh config import-settings /path/to/export.json. Only non-path preferences (retention, resources, TUI and MCP integration preferences) are imported. Select a new trusted Linux workspace and configure connectivity again. Authorization, executable lists, endpoints, TLS and all credentials remain fresh defaults. Do not copy data/state.db, old sessions, private keys, TLS certificates, Windows workspace paths or portable executables into the Linux release. The secret can be copied locally and updated in your existing client connection.
+
+## Linux administration
+
+Ordinary trusted shell commands run under your desktop user. Diagnose Bazzite via rpm-ostree status, bootc status where available, flatpak list, distrobox list, toolbox list, journalctl --user, systemctl --user, lsusb, udevadm info, wpctl status, pactl info and nvidia-smi, as appropriate. Wine and Bottles configuration is user-level. Tools report missing executables rather than installing anything automatically.
+
+Privileged operations must be separately reviewed and performed by the local owner using the distribution's sudo/polkit workflow. Ordinary agent commands reject common direct elevation patterns, but arbitrary trusted code is not an OS sandbox. This candidate does not implement an elevated command broker or USB/HID writes. Do not grant broad hidraw access, flash firmware, disable SELinux or use passwordless sudo for RAMCA.
+
+## Known limits
+
+The Linux child launcher uses a kernel pidfd and process group, not a privileged service. It kills ordinary descendants on normal completion, cancellation and host death; programs that deliberately detach into another session/process group are outside this guarantee. Linux child memory limits are not equivalent to Windows Job Object limits. Linux rollback exchange requires a filesystem supporting renameat2(RENAME_EXCHANGE); failure retains recovery evidence. Bazzite KDE, real client reconnection and hardware remain unverified.
+
+Full tool coverage: [LINUX_TOOL_COMPATIBILITY.md](LINUX_TOOL_COMPATIBILITY.md).

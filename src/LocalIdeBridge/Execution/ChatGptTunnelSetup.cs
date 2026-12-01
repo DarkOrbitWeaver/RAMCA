@@ -228,7 +228,7 @@ public static class ChatGptTunnelSetup
             url.Host is not ("127.0.0.1" or "localhost" or "::1"))
             throw new InvalidOperationException("The OpenAI tunnel may only forward to RAMCA's localhost MCP endpoint.");
 
-        var secretPath = paths.SecretKeyFile.Replace('\\', '/');
+        var secretPath = OperatingSystem.IsWindows() ? paths.SecretKeyFile.Replace('\\', '/') : paths.SecretKeyFile;
         var profile = $"""
             config_version: 1
             control_plane:

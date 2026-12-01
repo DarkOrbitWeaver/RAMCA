@@ -38,8 +38,11 @@ public sealed partial class CredentialStore
     {
         lock (_sync)
         {
+            if (OperatingSystem.IsLinux() && new FileInfo(_paths.SecretKeyFile).LinkTarget is not null)
+                throw new IOException("RAMCA access key must not be a symbolic link.");
             if (File.Exists(_paths.SecretKeyFile))
             {
+                if (OperatingSystem.IsLinux()) RestrictFilePermissions(_paths.SecretKeyFile);
                 var existing = File.ReadAllText(_paths.SecretKeyFile, Encoding.UTF8).Trim();
                 if (existing.StartsWith(KeyPrefix, StringComparison.Ordinal) && existing.Length >= 36)
                 {
