@@ -79,11 +79,14 @@ public sealed partial class TunnelManager : IDisposable
         switch (conn.TunnelProvider.ToLowerInvariant())
         {
             case "cloudflared":
-                exe = conn.TunnelExecutable
-                      ?? FindPortableOrPath("cloudflared")
-                      ?? throw new FileNotFoundException(
-                          "Tunnel provider 'cloudflared' selected, but cloudflared was not found in tools/ or PATH. " +
-                          "Place cloudflared.exe in LocalIdeBridge\\tools\\ or switch connection.mode to 'localhost' or 'direct_https'.");
+                var cloudflared = conn.TunnelExecutable ?? FindPortableOrPath("cloudflared");
+                if (cloudflared is null && OperatingSystem.IsLinux())
+                {
+                    _logger.Info("tunnel", "Installing the pinned official Linux cloudflared into portable tools/.");
+                    cloudflared = await CloudflarePortableInstaller.InstallLinuxX64Async(_paths, ct).ConfigureAwait(false);
+                }
+                exe = cloudflared ?? throw new FileNotFoundException(
+                    "cloudflared not found. Place the platform executable in RAMCA/tools/ or select localhost mode.");
                 args = conn.TunnelArguments.Count > 0
                     ? [.. conn.TunnelArguments]
                     : ["tunnel", "--no-autoupdate", "--url", localOriginUrl];
@@ -142,6 +145,10 @@ public sealed partial class TunnelManager : IDisposable
         }
 
         var urlTcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quickCloudflare = conn.TunnelProvider.Equals("cloudflared", StringComparison.OrdinalIgnoreCase)
+            && conn.TunnelArguments.Count == 0;
+        var streamsRemaining = 2;
+        var processId = proc.Id;
 
         void WatchStream(StreamReader reader)
         {
@@ -164,13 +171,22 @@ public sealed partial class TunnelManager : IDisposable
                         var message = line.ToString().TrimEnd('\r');
                         if (message.Length == 0) return;
                         _logger.Info("tunnel", message);
-                        var m = HttpsUrlRegex().Match(message);
-                        if (m.Success &&
-                            !m.Value.Contains("cloudflare.com/website-terms", StringComparison.OrdinalIgnoreCase) &&
-                            !m.Value.Contains("developers.cloudflare.com", StringComparison.OrdinalIgnoreCase))
+                        foreach (Match m in HttpsUrlRegex().Matches(message))
                         {
-                            lock (_lock) _announcedEndpoint ??= m.Value.TrimEnd('/');
+                            if (!Uri.TryCreate(m.Value, UriKind.Absolute, out var candidate)) continue;
+                            if (quickCloudflare && !candidate.Host.EndsWith(".trycloudflare.com", StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            if (candidate.Host.Equals("developers.cloudflare.com", StringComparison.OrdinalIgnoreCase) ||
+                                candidate.Host.Equals("www.cloudflare.com", StringComparison.OrdinalIgnoreCase) ||
+                                candidate.Host.Equals("cloudflare.com", StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            lock (_lock)
+                            {
+                                if (!ReferenceEquals(_tunnelProcess, proc)) return;
+                                _announcedEndpoint ??= string.IsNullOrWhiteSpace(conn.PublicEndpoint) ? m.Value.TrimEnd('/') : conn.PublicEndpoint.TrimEnd('/');
+                            }
                             urlTcs.TrySetResult(m.Value.TrimEnd('/'));
+                            break;
                         }
                     }
                     int count;
@@ -197,7 +213,20 @@ public sealed partial class TunnelManager : IDisposable
                 catch { }
                 finally
                 {
-                    urlTcs.TrySetResult(null);
+                    if (Interlocked.Decrement(ref streamsRemaining) == 0)
+                    {
+                        urlTcs.TrySetResult(null);
+                        lock (_lock)
+                        {
+                            if (ReferenceEquals(_tunnelProcess, proc) && proc.HasExited)
+                            {
+                                _tunnelProcess = null;
+                                _announcedEndpoint = null;
+                                _supervisor.Unregister(processId);
+                                proc.Dispose();
+                            }
+                        }
+                    }
                 }
             }, CancellationToken.None);
         }
@@ -207,12 +236,19 @@ public sealed partial class TunnelManager : IDisposable
 
         if (!string.IsNullOrWhiteSpace(conn.PublicEndpoint))
         {
-            lock (_lock) _announcedEndpoint = conn.PublicEndpoint.TrimEnd('/');
-            return _announcedEndpoint;
+            lock (_lock)
+            {
+                if (ReferenceEquals(_tunnelProcess, proc) && !proc.HasExited)
+                    _announcedEndpoint = conn.PublicEndpoint.TrimEnd('/');
+                return _announcedEndpoint;
+            }
         }
 
         var completed = await Task.WhenAny(urlTcs.Task, Task.Delay(TimeSpan.FromSeconds(12), ct)).ConfigureAwait(false);
-        return completed == urlTcs.Task ? await urlTcs.Task.ConfigureAwait(false) : null;
+        ct.ThrowIfCancellationRequested();
+        if (completed != urlTcs.Task) return null;
+        await urlTcs.Task.ConfigureAwait(false);
+        return ActiveTunnelEndpoint;
     }
 
     /// <summary>
@@ -412,7 +448,14 @@ public sealed partial class TunnelManager : IDisposable
     private string? FindPortableOrPath(string name)
     {
         var inTools = Path.Combine(_paths.ToolsDir, name);
-        if (File.Exists(inTools)) return inTools;
+        if (File.Exists(inTools))
+        {
+            if (!OperatingSystem.IsLinux()) return inTools;
+            LinuxFileSafety.VerifyOrdinaryEntry(inTools);
+            if ((File.GetUnixFileMode(inTools) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0)
+                return inTools;
+            throw new IOException($"Portable tunnel executable is not executable: {inTools}");
+        }
         if (OperatingSystem.IsWindows() && !Path.HasExtension(name) && File.Exists(inTools + ".exe"))
             return inTools + ".exe";
         return ProcessRunner.FindOnPath(name);

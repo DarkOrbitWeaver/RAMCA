@@ -337,7 +337,7 @@ public static class Program
                 var target = args[1];
                 var removed = cfg.TrustedWorkspaces.RemoveAll(w =>
                     string.Equals(w.Name, target, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(w.Path, Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase));
+                    string.Equals(w.Path, Path.GetFullPath(target), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
                 if (removed > 0 && cfg.DefaultWorkspace is not null && !cfg.TrustedWorkspaces.Any(w => w.Path == cfg.DefaultWorkspace))
                     cfg.DefaultWorkspace = cfg.TrustedWorkspaces.FirstOrDefault()?.Path;
                 cfg.Save(paths);
@@ -371,6 +371,7 @@ public static class Program
                 if (File.Exists(paths.ConfigFile))
                     throw new IOException("Import requires a fresh portable folder without config.json.");
                 var source = new FileInfo(args[1]);
+                if (OperatingSystem.IsLinux()) LinuxFileSafety.VerifyOrdinaryEntry(source.FullName);
                 if (!source.Exists || source.Length > 1024 * 1024)
                     throw new IOException("Settings export missing or larger than 1 MiB.");
                 var old = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(source.FullName), AppConfig.JsonOptions)

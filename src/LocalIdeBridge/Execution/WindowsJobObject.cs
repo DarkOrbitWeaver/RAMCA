@@ -75,6 +75,13 @@ public sealed class ChildProcessSupervisor : IDisposable
         }
 
         _tracked[pid] = process;
+        // Dispose may race with registration after the initial disposed check.
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            _tracked.TryRemove(pid, out _);
+            TryKillTree(process);
+            throw new ObjectDisposedException(nameof(ChildProcessSupervisor));
+        }
     }
 
     public void Unregister(int pid)

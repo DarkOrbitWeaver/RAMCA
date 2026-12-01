@@ -138,6 +138,10 @@ public sealed class WorkspaceGuard : IDisposable
             string.Equals(canonical, OperatingSystem.IsLinux() ? ResolveLinuxDirectory(home) : NormalizeRoot(home), PathComparison))
             throw new WorkspaceViolationException("Refusing to trust an entire user-profile directory.");
 
+        if (OperatingSystem.IsLinux() && new[] { "/var", "/home", "/var/home", "/tmp", "/mnt", "/media", "/run/media" }
+            .Any(rootPath => string.Equals(canonical, rootPath, StringComparison.Ordinal) || string.Equals(full, rootPath, StringComparison.Ordinal)))
+            throw new WorkspaceViolationException("Select a specific project directory, not a broad Linux system or user-data root.");
+
         string[] forbiddenPrefixes = OperatingSystem.IsWindows()
             ? [
                 Environment.GetFolderPath(Environment.SpecialFolder.Windows),
@@ -145,7 +149,8 @@ public sealed class WorkspaceGuard : IDisposable
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
               ]
-            : ["/etc", "/proc", "/sys", "/dev", "/boot", "/root", "/usr", "/bin", "/sbin"];
+            : ["/etc", "/proc", "/sys", "/dev", "/boot", "/root", "/usr", "/bin", "/sbin",
+               "/var/lib", "/var/log", "/var/cache", "/var/spool", "/var/opt", "/run/lock", "/run/systemd"];
 
         foreach (var forbidden in forbiddenPrefixes)
         {

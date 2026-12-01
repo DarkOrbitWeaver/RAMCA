@@ -160,6 +160,9 @@ public static class ChatGptTunnelSetup
         var stagingExe = Path.Combine(destinationDir, $".tunnel-client-{Guid.NewGuid():N}.tmp");
         try
         {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromMinutes(2));
+            ct = deadline.Token;
             using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
             using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
