@@ -681,6 +681,7 @@ public sealed partial class ProcessRunner
                     RedirectStandardError = true
                 };
                 foreach (var a in p.Args) psi.ArgumentList.Add(a);
+                ChildProcessSupervisor.PrepareStart(psi);
                 using var proc = Process.Start(psi);
                 if (proc is not null)
                 {
@@ -691,7 +692,7 @@ public sealed partial class ProcessRunner
                     var errTask = DrainProbeAsync(proc.StandardError);
                     if (!proc.WaitForExit(3000))
                     {
-                        try { proc.Kill(entireProcessTree: true); } catch { }
+                        ChildProcessSupervisor.TryKillTree(proc);
                         proc.WaitForExit(1500);
                     }
                     try { Task.WhenAll(outTask, errTask).Wait(TimeSpan.FromSeconds(2)); } catch { }

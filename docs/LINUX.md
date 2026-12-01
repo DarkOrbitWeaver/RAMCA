@@ -9,6 +9,8 @@
 3. Run ./launch.sh in Konsole. If necessary: chmod +x LocalIdeBridge ramca-supervise launch.sh.
 4. Select the workspace and connection mode in the existing wizard. Press E for endpoint, K for credential, I for connection instructions, Q to quit.
 
+Optional KDE menu shortcut: run ./install-desktop.sh from the extracted folder. It installs only a user-local desktop entry.
+
 No SDK, package layering, system service, root account, SELinux changes or Secure Boot changes are needed to launch the published host. Development tools are optional and detected by doctor. Bazzite's /home alias is checked against canonical protected paths.
 
 ## Connection
@@ -29,6 +31,10 @@ Privileged operations must be separately reviewed and performed by the local own
 
 ## Known limits
 
-The Linux child launcher uses a kernel pidfd and process group, not a privileged service. It kills ordinary descendants on normal completion, cancellation and host death; programs that deliberately detach into another session/process group are outside this guarantee. Linux child memory limits are not equivalent to Windows Job Object limits. Linux rollback exchange requires a filesystem supporting renameat2(RENAME_EXCHANGE); failure retains recovery evidence. Bazzite KDE, real client reconnection and hardware remain unverified.
+The Linux child launcher uses a kernel pidfd and process group, not a privileged service. A Linux subreaper also adopts and terminates ordinary descendants that detach into another session/process group. Programs delegated to independent system services, privileged processes, hostile code and uninterruptible kernel waits are outside the process-lifetime guarantee. Linux child memory limits are not equivalent to Windows Job Object limits. Linux rollback exchange requires a filesystem supporting renameat2(RENAME_EXCHANGE); failure retains recovery evidence. Bazzite KDE, real client reconnection and hardware remain unverified.
 
 Full tool coverage: [LINUX_TOOL_COMPATIBILITY.md](LINUX_TOOL_COMPATIBILITY.md).
+
+## Native evidence
+
+Standalone generic x86-64 Linux test: cc with -O2 -Wall -Wextra -Werror succeeded. Normal exit, SIGTERM cancellation and SIGKILL of the host each reaped a child launched with setsid. Across 100 launches of /bin/true for each case, median elapsed time was 0.678 ms direct versus 1.325 ms supervised (Python subprocess timing, one container, not MCP latency). Managed compilation, real Bazzite and Windows qualification are not established by this measurement.

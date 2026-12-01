@@ -40,6 +40,10 @@ dotnet run --project src/LocalIdeBridge -c Release --no-build -- benchmark --qui
 
 Keep standard MCP discovery and compatible result mode until the active client has been tested. Refresh its catalog after updating RAMCA; see [Agent Quickstart](docs/AGENT_QUICKSTART.md).
 
+## Linux port candidate
+
+The separate linux-port branch adds a native Linux process supervisor and portable linux-x64 qualification workflow. See [Linux installation, migration and limitations](docs/LINUX.md) and [full tool inventory](docs/LINUX_TOOL_COMPATIBILITY.md). This branch is not a qualified release until managed Linux and Windows CI, package smoke checks and live client validation succeed.
+
 ## System Requirements
 
 - **Target OS:** Windows 11 x64 (self-contained `LocalIdeBridge.exe` requires no separate .NET runtime installation to run the host itself).

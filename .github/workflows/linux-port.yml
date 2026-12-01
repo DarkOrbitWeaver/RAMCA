@@ -23,6 +23,11 @@ jobs:
       - run: dotnet restore LocalIdeBridge.sln --nologo
       - run: dotnet build LocalIdeBridge.sln -c Release --no-restore --nologo -warnaserror
       - run: dotnet test LocalIdeBridge.sln -c Release --no-build --logger 'trx;LogFilePrefix=ramca' --results-directory ./test-results --nologo
+      - name: Native supervisor lifecycle regression
+        if: runner.os == 'Linux'
+        run: |
+          cc -O2 -Wall -Wextra -Werror -o /tmp/ramca-supervise src/LocalIdeBridge/Native/ramca-supervise.c
+          python3 tests/linux-native-supervisor.py /tmp/ramca-supervise
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -44,10 +49,18 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/launch-linux.sh dist/RAMCA/launch.sh
+          cp scripts/install-desktop.sh dist/RAMCA/install-desktop.sh
           cp -r docs dist/RAMCA/
           cp config.example.json dist/RAMCA/
-          chmod +x dist/RAMCA/LocalIdeBridge dist/RAMCA/ramca-supervise dist/RAMCA/launch.sh
+          chmod +x dist/RAMCA/LocalIdeBridge dist/RAMCA/ramca-supervise dist/RAMCA/launch.sh dist/RAMCA/install-desktop.sh
           dist/RAMCA/LocalIdeBridge --version
+          dist/RAMCA/LocalIdeBridge gendocs --output dist/RAMCA/docs/TOOLS.md
+      - name: Verify published host and inventory
+        run: python3 tests/linux-package-smoke.py dist/RAMCA
+      - name: Measure equivalent-work benchmark
+        run: dist/RAMCA/LocalIdeBridge benchmark --quick --output linux-benchmark.json
+      - name: Archive verified folder
+        run: |
           tar -C dist -czf RAMCA-linux-x64.tar.gz RAMCA
           sha256sum RAMCA-linux-x64.tar.gz > RAMCA-linux-x64.tar.gz.sha256
       - uses: actions/upload-artifact@v4
@@ -56,3 +69,4 @@ jobs:
           path: |
             RAMCA-linux-x64.tar.gz
             RAMCA-linux-x64.tar.gz.sha256
+            linux-benchmark.json
