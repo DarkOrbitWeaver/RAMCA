@@ -136,12 +136,12 @@ public sealed class ConnectionInstructions
                 }
                 """,
 
-            "http" or "curl" when !windows => $"""
+            "http" or "curl" when !windows => $$"""
                 # Authenticated HTTP API example (Bash)
                 curl --fail-with-body -X POST "{{baseUrl}}/api/v1/tools/workspace_status/invoke" -H "Authorization: Bearer $LOCALIDEBRIDGE_KEY" -H "Content-Type: application/json" -d '{}'
                 """,
 
-            "http" or "curl" => $"""
+            "http" or "curl" => $$"""
                 # Authenticated HTTP API example (PowerShell)
                 $headers = @{ Authorization = "Bearer $env:LOCALIDEBRIDGE_KEY" }
                 Invoke-RestMethod -Uri "{{baseUrl}}/api/v1/tools/workspace_status/invoke" -Method Post -Headers $headers -ContentType "application/json" -Body "{}"
