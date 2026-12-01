@@ -459,6 +459,14 @@ public sealed partial class TunnelManager : IDisposable
 
     private string? FindPortableOrPath(string name)
     {
+        // Explicit owner-configured paths are handled by the caller, not by
+        // portable binary discovery. Path.Combine discards its first argument
+        // for absolute paths, so treating /bin/sh as a portable file would
+        // incorrectly reject normal Linux system executable symlinks.
+        if (Path.IsPathRooted(name) || name.IndexOf(Path.DirectorySeparatorChar) >= 0 ||
+            name.IndexOf(Path.AltDirectorySeparatorChar) >= 0)
+            return null;
+
         var inTools = Path.Combine(_paths.ToolsDir, name);
         if (File.Exists(inTools))
         {
