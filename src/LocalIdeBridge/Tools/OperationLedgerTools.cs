@@ -63,7 +63,10 @@ public static class OperationLedgerTools
                 if (args.TryGetPropertyValue("arguments", out var supplied) && supplied is not null && supplied is not JsonObject)
                     return ToolResult.Fail("invalid_arguments", "arguments must be a JSON object.");
 
-                var workspace = guard.RequireActiveWorkspace();
+                var approvalRequest = definition.Name == WorkspaceApprovals.ToolName;
+                if (approvalRequest && ctx.JobId is not null)
+                    return ToolResult.Fail("invalid_arguments", "Workspace requests must be direct user-requested calls, not background jobs.");
+                var workspace = approvalRequest ? "" : guard.RequireActiveWorkspace();
                 var inputHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(CanonicalArguments(inner))));
                 // Existing durable reservations used insertion-order JSON hashing.
                 // Accept an EXACT legacy payload retry; do not silently reissue it.
@@ -95,9 +98,11 @@ public static class OperationLedgerTools
                 // For explicit cancellation, launch a cancellable job_start operation.
                 // Detached HTTP calls must survive client disconnects, but explicitly
                 // cancellable background jobs must honor their own cancellation token.
-                var executionToken = ctx.JobId is null ? CancellationToken.None : ct;
+                var executionToken = ctx.JobId is null && !approvalRequest ? CancellationToken.None : ct;
                 var result = await registry.InvokeAsync(name, (JsonObject)inner.DeepClone(),
-                    new ToolExecutionContext(ctx.SessionId, ctx.JobId, ctx.ReportProgress, WorkspaceRoot: workspace),
+                    new ToolExecutionContext(ctx.SessionId, ctx.JobId, ctx.ReportProgress,
+                        WorkspaceRoot: approvalRequest ? null : workspace,
+                        WorkspaceSelection: approvalRequest ? _ => { } : null),
                     executionToken).ConfigureAwait(false);
                 db.CompleteOperation(opId, result);
                 return result;

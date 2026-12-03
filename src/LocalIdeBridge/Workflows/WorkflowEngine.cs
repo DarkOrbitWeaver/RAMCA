@@ -525,7 +525,7 @@ public sealed class WorkflowEngine
                 throw new ArgumentException($"Duplicate workflow step id '{s.Id}'.");
             if (string.IsNullOrWhiteSpace(s.Tool) || _registry.Find(s.Tool) is null)
                 throw new ArgumentException($"Step '{s.Id}' references unknown tool '{s.Tool}'.");
-            if (_registry.Find(s.Tool)?.Name is "workflow_run" or "job_start" or "execute_once" or "workspace_select" or "session_switch")
+            if (_registry.Find(s.Tool)?.Name is "workflow_run" or "job_start" or "execute_once" or "workspace_select" or "session_switch" or WorkspaceApprovals.ToolName)
                 throw new ArgumentException("Nested orchestrators and workspace/session changes are not permitted inside workflow steps.");
             if (s.ReturnPointers is null || s.ReturnPointers.Count > 8 ||
                 s.ReturnPointers.Any(p => p is null || p.Length is 0 or > 256 || p[0] != '/' || p.Contains('\0')))

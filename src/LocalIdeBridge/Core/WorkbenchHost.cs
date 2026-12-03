@@ -28,6 +28,7 @@ public sealed class WorkbenchHost : IAsyncDisposable
     public AgentBoardStore Board { get; }
     public LogStore Logs { get; }
     public WorkspaceGuard Guard { get; }
+    public WorkspaceApprovals WorkspaceApprovals { get; }
     public ChildProcessSupervisor ProcessSupervisor { get; }
     public ProcessRunner Runner { get; }
     public TunnelManager Tunnel { get; }
@@ -78,6 +79,7 @@ public sealed class WorkbenchHost : IAsyncDisposable
             Logger.PruneExpiredLogs();
 
             Guard = new WorkspaceGuard(Paths, Config);
+            WorkspaceApprovals = new WorkspaceApprovals(Guard);
             Database = new StateDatabase(Paths, Credentials, Config.Retention);
             RecoveredInterruptedItems = Database.Initialize(Guard.ActiveWorkspace ?? "", deferPruning: true);
             Board = new AgentBoardStore(Paths, Credentials);
@@ -113,6 +115,16 @@ public sealed class WorkbenchHost : IAsyncDisposable
             Registry.RegisterRange(OperationLedgerTools.Create(Guard, Database, Registry));
             Registry.RegisterRange(AgentBoardTools.Create(Guard, Board, Database, Registry));
             Registry.RegisterRange(DiscoveryTools.Create(Registry));
+            Registry.Register(new ToolDefinition(
+                Name: global::LocalIdeBridge.Core.WorkspaceApprovals.ToolName,
+                Category: "workspace",
+                Description: "Request owner approval to trust an existing folder. Only when explicitly asked by the user, via execute_once. Never retry a refusal or timeout.",
+                IsReadOnly: false, IsIdempotent: false,
+                SideEffects: "Displays an expiring approval in the local supervisor; only the owner can register the folder.",
+                Parameters: [new("path", "string", "Full existing folder path.", Required: true),
+                             new("alias", "string", "Optional unique workspace alias.")],
+                Handler: (args, _, ct) => WorkspaceApprovals.RequestAsync(args.RequireString("path"), args.OptionalString("alias"), ct)
+            ), advertise: false);
 
             Instructions = new ConnectionInstructions(Config, Guard, Registry, Tunnel);
             Mcp = new McpServer(Config, Guard, Database, Registry, Instructions, Logger);
@@ -238,6 +250,7 @@ public sealed class WorkbenchHost : IAsyncDisposable
     {
         var sw = Stopwatch.StartNew();
 
+        WorkspaceApprovals.SetInteractive(false);
         // 1. Stop external tunnel immediately.
         Tunnel.Stop();
 

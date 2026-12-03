@@ -73,7 +73,7 @@ Scripted non-interactive setup is also built in:
 - **Remote reachability:** PCs behind residential NAT or ISP CGNAT (`100.64.0.0/10`) are not directly reachable from cloud services without manual port forwarding + valid TLS or an optional owned tunnel (`docs/TROUBLESHOOTING.md`). LocalIdeBridge never silently alters router or firewall settings.
 - **External tool caches:** LocalIdeBridge keeps all of its own state inside its portable folder, but third-party tools you invoke (`dotnet`, NuGet, `git`, `npm`, Windows itself) may still maintain their standard user-profile caches unless configured otherwise.
 - **Shell confinement:** Workspace boundaries, symlink/junction checks, executable allowlists, and blocked admin patterns are enforced by the host, but an approved shell/compiler still runs under your Windows user account (not a full VM hypervisor). Only trust project folders and AI sessions you intend to run code in.
-- **Git push:** Local commits proceed unattended; `git_push` is denied by default unless you set `autonomy.gitPushPolicy` to `"allow"` in `config.json`.
+- **Git push:** Local commits and `git_push` are allowed by default. Explicit host or repository push denial remains respected.
 
 ## Documentation Index
 

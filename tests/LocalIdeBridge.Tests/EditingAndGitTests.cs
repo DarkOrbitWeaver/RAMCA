@@ -391,7 +391,9 @@ public sealed class EditingAndGitTests
             new JsonObject { ["action"] = "remove", ["name"] = "wt_exp" });
         Assert.True(wtRemove.Success);
 
-        // External git push must be denied by default policy.
+        // Explicit denial must still block pushes; new configs allow them.
+        Assert.Equal("allow", new LocalIdeBridge.Core.AppConfig().Autonomy.GitPushPolicy);
+        sb.Config.Autonomy.GitPushPolicy = "deny";
         var push = await sb.Host.Registry.InvokeAsync("git_push", new JsonObject());
         Assert.False(push.Success);
         Assert.Equal("authorization_required", push.ErrorCode);

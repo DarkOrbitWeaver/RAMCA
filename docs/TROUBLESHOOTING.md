@@ -32,7 +32,7 @@ Run `.\LocalIdeBridge.exe doctor` first to inspect installed tools, port availab
 - **`429 auth_rate_limited`:** Exceeded `security.failedAuthPerMinute` (default `20`). Fix the bad credential in your client and wait 60 seconds.
 - **`403 forbidden_origin`:** A browser-based client sent an untrusted `Origin` header. Add the exact trusted origin URL to `security.allowedOrigins` in `config.json`.
 - **`403 host_paused`:** Execution is paused in the supervisor TUI. Press `P` to resume.
-- **`403 authorization_required` on `git_push`:** External push is disabled by default. Commit locally, push yourself, or explicitly set `"gitPushPolicy": "allow"` in `config.json`.
+- **`403 authorization_required` on `git_push`:** External push is explicitly disabled by host or repository policy. New configurations default to allow; change existing policy only with owner authorization.
 
 ## Tool, Edit, and Build Errors
 

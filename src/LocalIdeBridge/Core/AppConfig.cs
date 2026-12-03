@@ -184,7 +184,7 @@ public sealed class AutonomySettings
     // Owner preference: main-only by default; explicit local opt-in for exceptions.
     public bool AllowGitBranchChanges { get; set; } = false;
     /// <summary>deny | allow</summary>
-    public string GitPushPolicy { get; set; } = "deny";
+    public string GitPushPolicy { get; set; } = "allow";
     public bool RedirectChildTempToPortable { get; set; }
 
     public List<string> AllowedExecutables { get; set; } =

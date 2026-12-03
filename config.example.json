@@ -21,7 +21,7 @@
     "allowGitCommits": true,
     "allowGitWorktrees": false,
     "allowGitBranchChanges": false,
-    "gitPushPolicy": "deny",
+    "gitPushPolicy": "allow",
     "redirectChildTempToPortable": false,
     "allowedExecutables": [
       "dotnet",

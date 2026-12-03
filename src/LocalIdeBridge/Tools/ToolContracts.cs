@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using LocalIdeBridge.Core;
 
 namespace LocalIdeBridge.Tools;
 
@@ -28,7 +29,7 @@ public sealed record ToolDefinition(
         "workspace_list" or "workspace_select" or "tool_discover" or "tool_performance" or "tool_doctor" or
         "session_list" or "session_inspect" or "session_switch" or "job_list" or "job_status" or
         "job_events" or "job_result_slice" or "job_cancel" or "operation_status" or "workflow_status" or
-        "workflow_cancel" or "read_log" or "process_diagnostics");
+        "workflow_cancel" or "read_log" or "process_diagnostics" or WorkspaceApprovals.ToolName);
 
     public JsonObject BuildJsonSchema()
     {

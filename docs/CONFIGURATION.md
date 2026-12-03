@@ -54,7 +54,7 @@ See [`config.example.json`](../config.example.json) for a complete template.
 | `allowDependencyInstall` | `bool` | `true` | Permit project dependency restore/install tools. |
 | `allowGitCommits` | `bool` | `true` | Permit unattended local Git commits. |
 | `allowGitWorktrees` | `bool` | `true` | Permit sandboxed local Git worktree creation/removal. |
-| `gitPushPolicy` | `string` | `"deny"` | `"deny"` (default) blocks external pushes; `"allow"` enables `git_push`. |
+| `gitPushPolicy` | `string` | `"allow"` | External pushes allowed by default. Explicit `"deny"` or repository denial blocks them. Existing explicit settings are preserved. |
 | `redirectChildTempToPortable` | `bool` | `false` | Redirects child `TEMP`/`TMP` into `LocalIdeBridge/temp` when desired. |
 | `allowedExecutables` | `string[]` | `["dotnet","git","msbuild",...]` | Approved tool names runnable via `run_command`. |
 | `blockedCommandPatterns` | `string[]` | `[...]` | Denylist of destructive/admin patterns (firewall edits, disk formatting, service/task creation, Defender tampering, shutdown). |

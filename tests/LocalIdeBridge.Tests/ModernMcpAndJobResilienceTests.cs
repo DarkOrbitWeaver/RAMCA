@@ -223,6 +223,56 @@ public sealed class ModernMcpAndJobResilienceTests
     }
 
     [Fact]
+    public async Task HiddenWorkspaceRequestsRequireLocalApprovalAndCannotSpam()
+    {
+        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        var other = Path.Combine(sb.BaseDir, "ApprovalProject");
+        Directory.CreateDirectory(other);
+        var approvals = sb.Host.WorkspaceApprovals;
+        Assert.DoesNotContain(sb.Host.Registry.All, t => t.Name == WorkspaceApprovals.ToolName);
+        Assert.NotNull(sb.Host.Registry.Find(WorkspaceApprovals.ToolName));
+        approvals.SetInteractive(true);
+        Task<LocalIdeBridge.Tools.ToolResult> Call(string operationId) =>
+            sb.Host.Registry.InvokeClientAsync("execute_once", new JsonObject
+            {
+                ["operationId"] = operationId, ["tool"] = WorkspaceApprovals.ToolName,
+                ["arguments"] = new JsonObject { ["path"] = other, ["alias"] = "approval" }
+            }, null, null);
+        var first = Call("approval-denied");
+        var request = Assert.IsType<WorkspaceApprovals.Request>(approvals.Pending);
+        Assert.DoesNotContain(sb.Config.TrustedWorkspaces, w => w.Name == "approval");
+        Assert.True(approvals.Decide(request.Id, false));
+        Assert.Equal("workspace_approval_denied", (await first).ErrorCode);
+        Assert.Equal("workspace_approval_denied", (await Call("approval-denied")).ErrorCode);
+        Assert.Equal("workspace_approval_blocked", (await Call("approval-retry")).ErrorCode);
+        Assert.Null(approvals.Pending);
+        approvals.Rearm();
+        var second = Call("approval-granted");
+        var next = Assert.IsType<WorkspaceApprovals.Request>(approvals.Pending);
+        Assert.False(approvals.Decide(request.Id, true));
+        Assert.True(approvals.Decide(next.Id, true));
+        Assert.True((await second).Success);
+        Assert.Contains(AppConfig.Load(sb.Host.Paths).TrustedWorkspaces, w => w.Name == "approval" && w.Path == other);
+        Assert.Equal(sb.WorkspaceDir, sb.Host.Guard.ActiveWorkspace);
+    }
+
+    [Fact]
+    public async Task WorkspaceApprovalTimeoutFailsClosedAndPreventsLateApproval()
+    {
+        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        var other = Path.Combine(sb.BaseDir, "ExpiredProject");
+        Directory.CreateDirectory(other);
+        var approvals = new WorkspaceApprovals(sb.Host.Guard, TimeSpan.FromMilliseconds(50));
+        approvals.SetInteractive(true);
+        var pending = approvals.RequestAsync(other, "expired", CancellationToken.None);
+        var request = Assert.IsType<WorkspaceApprovals.Request>(approvals.Pending);
+        Assert.Equal("workspace_approval_timeout", (await pending).ErrorCode);
+        Assert.False(approvals.Decide(request.Id, true));
+        Assert.Equal("workspace_approval_blocked", (await approvals.RequestAsync(other, "expired", CancellationToken.None)).ErrorCode);
+        Assert.DoesNotContain(sb.Config.TrustedWorkspaces, w => w.Name == "expired");
+    }
+
+    [Fact]
     public async Task LiveRegistrationAndConcurrentStatelessCallsDoNotCrossWorkspaces()
     {
         await using var sb = await TestSandbox.CreateAsync();

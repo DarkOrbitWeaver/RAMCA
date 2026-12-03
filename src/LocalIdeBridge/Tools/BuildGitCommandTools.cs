@@ -738,7 +738,7 @@ public static class BuildGitCommandTools
         yield return new ToolDefinition(
             Name: "git_push",
             Category: "git",
-            Description: "Pushes local commits to a configured remote ONLY when autonomy.gitPushPolicy is explicitly set to 'allow' by the local owner (blocked by default).",
+            Description: "Pushes local commits to a configured remote when autonomy.gitPushPolicy is 'allow' (default); explicit host or repository denial is respected.",
             IsReadOnly: false,
             IsIdempotent: false,
             SideEffects: "Publishes commits externally when authorized; rejected by default.",

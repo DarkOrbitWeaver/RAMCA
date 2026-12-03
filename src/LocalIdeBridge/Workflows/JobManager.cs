@@ -82,7 +82,7 @@ public sealed class JobManager : IDisposable
 
         var tool = _registry.Find(toolName)
             ?? throw new ArgumentException($"Unknown tool '{toolName}'.");
-        if (tool.Name is "job_start" or "workspace_select" or "session_switch")
+        if (tool.Name is "job_start" or "workspace_select" or "session_switch" or WorkspaceApprovals.ToolName)
             throw new ArgumentException("Jobs cannot nest job_start or change the selected workspace/session.");
 
         var jobId = $"job_{DateTimeOffset.UtcNow:yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString("N")[..8]}";

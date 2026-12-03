@@ -83,6 +83,8 @@ public sealed class SupervisorTui
         });
     }
 
+    private string? _displayedApprovalId;
+    private bool _approvalScreen;
     private string _statusBanner = "Ready. Press [I] to copy AI instructions, [E] endpoint, [K] key, or [Q] to quit.";
     private string? _cachedGitBranch;
     private DateTimeOffset _lastGitCheckUtc = DateTimeOffset.MinValue;
@@ -129,6 +131,8 @@ public sealed class SupervisorTui
         }
         _host.Logger.OnEvent += OnActivity;
         _host.Registry.OnToolCompletedExact += OnToolCompleted;
+        _host.WorkspaceApprovals.Changed += SignalRedraw;
+        _host.WorkspaceApprovals.SetInteractive(true);
 
         // Enter alternate screen buffer and hide cursor for clean, flicker-free rendering.
         Console.Write("\x1b[?1049h\x1b[?25l");
@@ -158,7 +162,7 @@ public sealed class SupervisorTui
                 var woken = await _wakeSignal.WaitAsync(TimeSpan.FromMilliseconds(1500), ct).ConfigureAwait(false);
                 var resized = SafeWidth() != _lastWidth || SafeHeight() != _lastHeight;
 
-                if (woken || resized || Console.KeyAvailable)
+                if (woken || resized || Console.KeyAvailable || _host.WorkspaceApprovals.Pending is not null)
                 {
                     if (woken)
                     {
@@ -178,6 +182,8 @@ public sealed class SupervisorTui
         {
             _host.Logger.OnEvent -= OnActivity;
             _host.Registry.OnToolCompletedExact -= OnToolCompleted;
+            _host.WorkspaceApprovals.Changed -= SignalRedraw;
+            _host.WorkspaceApprovals.SetInteractive(false);
             Console.Write("\x1b[0m\x1b[?25h\x1b[?1049l");
         }
     }
@@ -217,8 +223,22 @@ public sealed class SupervisorTui
         if (key.Key == ConsoleKey.Q || (key.Key == ConsoleKey.C && key.Modifiers.HasFlag(ConsoleModifiers.Control)))
             return true;
 
+        if (_host.WorkspaceApprovals.Pending is { } pending)
+        {
+            if (key.Key is ConsoleKey.N or ConsoleKey.Escape ||
+                (_displayedApprovalId == pending.Id && key.Key == ConsoleKey.Y))
+            {
+                _host.WorkspaceApprovals.Decide(pending.Id, key.Key == ConsoleKey.Y);
+                _statusBanner = "Workspace approval resolved; the agent receives the result.";
+            }
+            return false;
+        }
         switch (key.Key)
         {
+            case ConsoleKey.U:
+                _host.WorkspaceApprovals.Rearm();
+                _statusBanner = "Workspace requests re-enabled. Every addition still requires approval.";
+                break;
             case ConsoleKey.D1: SelectTab(ViewTab.Overview); break;
             case ConsoleKey.D2: SelectTab(ViewTab.Edits); break;
             case ConsoleKey.D3: SelectTab(ViewTab.Jobs); break;
@@ -641,6 +661,17 @@ public sealed class SupervisorTui
         var h = Math.Max(16, SafeHeight());
         _lastWidth = w;
         _lastHeight = h;
+        if (_host.WorkspaceApprovals.Pending is { } pending)
+        {
+            RenderWorkspaceApproval(pending, w, h);
+            return;
+        }
+        if (_approvalScreen)
+        {
+            Console.Write("\x1b[2J\x1b[H");
+            _displayedApprovalId = null;
+            _approvalScreen = false;
+        }
         var sb = new StringBuilder(8192);
         sb.Append("\x1b[H");
 
@@ -701,9 +732,39 @@ public sealed class SupervisorTui
         Line("[C] ChatGPT  [E] Endpoint  [K] Key  [I] Instructions  [R] Rotate");
         Line(_activeTab == ViewTab.Board
             ? "[B] Views [C] Room [J] Invite [T] Task [M] Steer [L] Pin [X] Unpin [Q] Quit"
-            : "[W] View workspace [A] Add [S] Session [P] Pause [N] Note [Q] Quit");
-        sb.Append(ClipAnsi(Style(Fit(_statusBanner, w - 1), UiTone.Muted), w - 1)).Append("\x1b[0m\x1b[K");
+            : "[W] View [A] Add [U] Re-enable [S] Session [P] Pause [N] Note [Q] Quit");
+        var banner = _host.WorkspaceApprovals.Blocked ? "Workspace requests disabled. [U] Re-enable; [A] Add manually." : _statusBanner;
+        sb.Append(ClipAnsi(Style(Fit(banner, w - 1), UiTone.Muted), w - 1)).Append("\x1b[0m\x1b[K");
         Console.Write(sb.ToString());
+    }
+
+    private void RenderWorkspaceApproval(WorkspaceApprovals.Request pending, int width, int height)
+    {
+        _approvalScreen = true;
+        var lines = new List<string> { "WORKSPACE TRUST REQUEST", "", "An agent requests access to:", "" };
+        void Wrap(string text)
+        {
+            int max = Math.Max(1, width - 1);
+            for (var i = 0; i < text.Length; i += max)
+                lines.Add(text.Substring(i, Math.Min(max, text.Length - i)));
+        }
+        Wrap(pending.Path);
+        lines.Add("");
+        Wrap("Alias: " + pending.Alias);
+        lines.Add("");
+        Wrap("Allow only if you requested this folder.");
+        var remaining = Math.Max(0, Math.Ceiling(_host.WorkspaceApprovals.Remaining(pending).TotalSeconds));
+        Wrap($"Expires in {remaining:0} seconds.");
+        lines.Add("");
+        Wrap("[Y] Approve  [N/Esc] Deny");
+        if (lines.Count >= height)
+        {
+            _displayedApprovalId = null;
+            Console.Write("\x1b[2J\x1b[HWorkspace request pending. Enlarge terminal to review the full path.\n[N/Esc] Deny");
+            return;
+        }
+        _displayedApprovalId = pending.Id;
+        Console.Write("\x1b[2J\x1b[H" + string.Join("\n", lines));
     }
 
     private List<UiLine> BuildVisibleRows(int count, int width)

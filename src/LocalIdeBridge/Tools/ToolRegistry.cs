@@ -106,12 +106,12 @@ public sealed class ToolRegistry
         _credentials = credentials;
     }
 
-    public void Register(ToolDefinition tool)
+    public void Register(ToolDefinition tool, bool advertise = true)
     {
         if (_tools.ContainsKey(tool.Name))
             throw new InvalidOperationException($"Duplicate tool registration: {tool.Name}");
         _tools[tool.Name] = tool;
-        _ordered.Add(tool);
+        if (advertise) _ordered.Add(tool);
         _timings.Add(tool.Name, new ToolTiming());
     }
 
@@ -132,6 +132,11 @@ public sealed class ToolRegistry
         var definition = Find(toolName);
         if (definition is null)
             return Task.FromResult(ToolResult.Fail("unknown_tool", $"Unknown tool '{toolName}'."));
+        if (definition.Name == WorkspaceApprovals.ToolName)
+            return Task.FromResult(ToolResult.Fail("use_execute_once", "Request a workspace via execute_once with a stable operationId, only at the user's request."));
+        var approvalRequest = definition.Name == "execute_once" &&
+            arguments?["tool"] is JsonValue target && target.TryGetValue<string>(out var targetName) &&
+            string.Equals(targetName, WorkspaceApprovals.ToolName, StringComparison.OrdinalIgnoreCase);
         string? root = null;
         try
         {
@@ -139,7 +144,7 @@ public sealed class ToolRegistry
             // project from the host's mutable default or from a previous request.
             if (definition.Name == "session_switch" && _guard.TrustedWorkspaceCount > 1)
                 return Task.FromResult(ToolResult.Fail("authorization_required", "Session history is shared. Switch it only in the local supervisor."));
-            if (definition.Name != "workspace_select")
+            if (definition.Name != "workspace_select" && !approvalRequest)
             {
                 if (arguments is not null && arguments.TryGetPropertyValue("workspace", out var node))
                 {
