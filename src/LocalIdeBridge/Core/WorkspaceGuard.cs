@@ -92,9 +92,22 @@ public sealed class WorkspaceGuard : IDisposable
         if (string.IsNullOrWhiteSpace(workspacePathOrName))
             throw new WorkspaceViolationException("Workspace path or name is required.");
 
-        var match = _config.TrustedWorkspaces.FirstOrDefault(w =>
-            string.Equals(w.Name, workspacePathOrName, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(NormalizeRoot(w.Path), SafeNormalize(workspacePathOrName), PathComparison));
+        var entries = _config.TrustedWorkspaces;
+        var byPath = Path.IsPathFullyQualified(workspacePathOrName) ? SafeNormalize(workspacePathOrName) : null;
+        var match = byPath is null ? null : entries.FirstOrDefault(w =>
+            string.Equals(NormalizeRoot(w.Path), byPath, PathComparison));
+        if (match is null)
+        {
+            var aliases = entries.Where(w => string.Equals(w.Name, workspacePathOrName, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (aliases.Length > 1)
+                throw new WorkspaceViolationException($"Workspace alias '{workspacePathOrName}' is ambiguous. Use the full path.");
+            match = aliases.FirstOrDefault();
+        }
+        if (match is null && byPath is null)
+        {
+            var relativePath = SafeNormalize(workspacePathOrName);
+            match = entries.FirstOrDefault(w => string.Equals(NormalizeRoot(w.Path), relativePath, PathComparison));
+        }
 
         if (match is null)
             throw new WorkspaceViolationException($"Workspace '{workspacePathOrName}' is not in the trusted workspaces list.");
@@ -105,6 +118,24 @@ public sealed class WorkspaceGuard : IDisposable
             throw new WorkspaceViolationException($"Trusted workspace directory not found on disk: {full}");
 
         return full;
+    }
+
+    public int TrustedWorkspaceCount => _config.TrustedWorkspaces.Count;
+
+    public string? OnlyTrustedWorkspace()
+    {
+        var entries = _config.TrustedWorkspaces;
+        return entries.Count == 1 ? entries[0].Path : null;
+    }
+
+    // Invoked only by the local supervisor, never advertised as a remote tool.
+    public string RegisterLiveWorkspace(string directoryPath, string? alias = null)
+    {
+        var full = NormalizeRoot(directoryPath);
+        ValidateTrustableDirectory(full);
+        if (!Directory.Exists(full))
+            throw new DirectoryNotFoundException($"Workspace folder does not exist: {full}");
+        return _config.AddTrustedWorkspaceAndSave(_paths, full, alias);
     }
 
     public void ValidateTrustableDirectory(string directoryPath)

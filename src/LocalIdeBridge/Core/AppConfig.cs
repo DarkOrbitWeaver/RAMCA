@@ -13,7 +13,14 @@ public sealed class AppConfig
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public bool SetupCompleted { get; set; }
-    public List<WorkspaceEntry> TrustedWorkspaces { get; set; } = [];
+    // Running hosts publish a new list instead of mutating a list being read by agents.
+    private readonly object _workspaceConfigLock = new();
+    private List<WorkspaceEntry> _trustedWorkspaces = [];
+    public List<WorkspaceEntry> TrustedWorkspaces
+    {
+        get => Volatile.Read(ref _trustedWorkspaces);
+        set => Volatile.Write(ref _trustedWorkspaces, value);
+    }
     public string? DefaultWorkspace { get; set; }
     public ConnectionSettings Connection { get; set; } = new();
     public AutonomySettings Autonomy { get; set; } = new();
@@ -65,27 +72,47 @@ public sealed class AppConfig
 
     public void AddTrustedWorkspace(string path, string? alias = null, bool setAsDefault = false)
     {
-        var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var existing = TrustedWorkspaces.FirstOrDefault(w => string.Equals(
-            w.Path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), full, comparison));
-
-        if (existing is null)
+        lock (_workspaceConfigLock)
         {
-            TrustedWorkspaces.Add(new WorkspaceEntry
+            var full = WorkspaceGuard.NormalizeRoot(path);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var entries = new List<WorkspaceEntry>(TrustedWorkspaces);
+            var index = entries.FindIndex(w => string.Equals(WorkspaceGuard.NormalizeRoot(w.Path), full, comparison));
+            var existing = index < 0 ? null : entries[index];
+            var name = string.IsNullOrWhiteSpace(alias) ? existing?.Name ?? Path.GetFileName(full) : alias.Trim();
+            if (entries.Any(w => !string.Equals(WorkspaceGuard.NormalizeRoot(w.Path), full, comparison)
+                    && string.Equals(w.Name, name, StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException($"Workspace alias '{name}' is already used by another folder.");
+            var entry = new WorkspaceEntry { Name = name, Path = full, AddedAtUtc = existing?.AddedAtUtc ?? DateTimeOffset.UtcNow };
+            if (index < 0) entries.Add(entry);
+            else entries[index] = entry;
+            if (setAsDefault || string.IsNullOrWhiteSpace(DefaultWorkspace))
+                DefaultWorkspace = full;
+            TrustedWorkspaces = entries;
+        }
+    }
+
+    // Owner-only live registration: commit to disk before publishing the new trust list.
+    internal string AddTrustedWorkspaceAndSave(PortablePaths paths, string path, string? alias)
+    {
+        lock (_workspaceConfigLock)
+        {
+            var full = WorkspaceGuard.NormalizeRoot(path);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var existing = TrustedWorkspaces.FirstOrDefault(w => string.Equals(WorkspaceGuard.NormalizeRoot(w.Path), full, comparison));
+            if (existing is not null)
             {
-                Name = string.IsNullOrWhiteSpace(alias) ? Path.GetFileName(full) : alias.Trim(),
-                Path = full,
-                AddedAtUtc = DateTimeOffset.UtcNow
-            });
+                if (!string.IsNullOrWhiteSpace(alias) && !string.Equals(existing.Name, alias.Trim(), StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException($"Folder is already trusted as '{existing.Name}'. Live registration does not rename aliases.");
+                return existing.Name;
+            }
+            var copy = JsonSerializer.Deserialize<AppConfig>(JsonSerializer.Serialize(this, JsonOptions), JsonOptions)!;
+            copy.AddTrustedWorkspace(full, alias);
+            copy.Save(paths);
+            DefaultWorkspace = copy.DefaultWorkspace;
+            TrustedWorkspaces = copy.TrustedWorkspaces;
+            return copy.TrustedWorkspaces.Last().Name;
         }
-        else if (!string.IsNullOrWhiteSpace(alias))
-        {
-            existing.Name = alias.Trim();
-        }
-
-        if (setAsDefault || string.IsNullOrWhiteSpace(DefaultWorkspace))
-            DefaultWorkspace = full;
     }
 
     public void Normalize()

@@ -42,7 +42,7 @@ public sealed class ConnectionInstructions
     {
         var baseUrl = GetEffectiveBaseUrl();
         var mcpUrl = $"{baseUrl}/mcp";
-        var ws = _guard.ActiveWorkspace ?? "(select via workspace_select)";
+        var ws = _guard.ActiveWorkspace ?? "(none)";
  
         var sb = new StringBuilder();
         sb.AppendLine("# LocalIdeBridge — AI Agent Connection Instructions");
@@ -55,7 +55,8 @@ public sealed class ConnectionInstructions
         sb.AppendLine($"- **Secondary (JSON HTTP/HTTPS API):** `{baseUrl}/api/v1`");
         sb.AppendLine($"- **OpenAPI 3.1 Schema:** `{baseUrl}/openapi.json`");
         sb.AppendLine($"- **CLI Client (shell-capable agents):** `LocalIdeBridge cli --endpoint {baseUrl} <command>`");
-        sb.AppendLine($"- **Active Workspace:** `{ws}`");
+        sb.AppendLine($"- **Supervisor workspace (not a chat binding):** `{ws}`");
+        sb.AppendLine("- Assign this chat one alias from workspace_list. Include workspace on every project tool call when multiple folders are trusted; jobs and workflows inherit the outer workspace.");
         sb.AppendLine();
         sb.AppendLine("## Authentication");
         sb.AppendLine("- Send header `Authorization: Bearer <LOCALIDEBRIDGE_KEY>` (or `X-LocalIdeBridge-Key: <LOCALIDEBRIDGE_KEY>`) on every request.");
@@ -144,7 +145,7 @@ public sealed class ConnectionInstructions
                 # LocalIdeBridge CLI client (for shell-capable agents)
                 LocalIdeBridge cli configure --endpoint "{baseUrl}" --key-env LOCALIDEBRIDGE_KEY
                 LocalIdeBridge cli tools --json
-                LocalIdeBridge cli call workspace_status --json
+                LocalIdeBridge cli call workspace_status --workspace <ALIAS> --json
                 """,
 
             _ => $"Supported template names: codex, claude-code, claude-desktop, gemini-cli, http, cli."

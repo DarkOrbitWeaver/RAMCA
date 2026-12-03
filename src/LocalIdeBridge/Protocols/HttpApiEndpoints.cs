@@ -118,26 +118,17 @@ public static class HttpApiEndpoints
             var operationId = ctx.Request.Headers["X-RAMCA-Operation-Id"].FirstOrDefault();
             if (string.Equals(ctx.Request.Query["async"], "true", StringComparison.OrdinalIgnoreCase))
             {
-                // Use the normal job_start tool for scoped/replay-safe asynchronous
-                // operations so authorization and durable reservation stay centralized.
-                if (workspace is not null || operationId is not null)
+                // Every async route enters the same scoped registry path.
+                var inner = (JsonObject)argsObj.DeepClone();
+                var envelope = new JsonObject { ["tool"] = toolName, ["arguments"] = inner };
+                if (inner.TryGetPropertyValue("workspace", out var requested))
                 {
-                    var start = await registry.InvokeClientAsync("job_start", new JsonObject
-                    {
-                        ["tool"] = toolName, ["arguments"] = argsObj.DeepClone()
-                    }, workspace, operationId, ct);
-                    return Results.Json(start, AppConfig.JsonOptions,
-                        statusCode: start.Success ? 202 : MapErrorStatusCode(start.ErrorCode));
+                    envelope["workspace"] = requested?.DeepClone();
+                    inner.Remove("workspace");
                 }
-                var job = jobs.StartToolJob(toolName, argsObj);
-                return Results.Accepted($"/api/v1/jobs/{job.Id}", new
-                {
-                    ok = true,
-                    jobId = job.Id,
-                    sessionId = job.SessionId,
-                    tool = job.ToolName,
-                    status = job.Status
-                });
+                var start = await registry.InvokeClientAsync("job_start", envelope, workspace, operationId, ct);
+                return Results.Json(start, AppConfig.JsonOptions,
+                    statusCode: start.Success ? 202 : MapErrorStatusCode(start.ErrorCode));
             }
 
             var result = await registry.InvokeClientAsync(toolName, argsObj, workspace, operationId, ct);
@@ -153,7 +144,7 @@ public static class HttpApiEndpoints
         {
             var (body, err) = await ReadJsonObjectBodyAsync(ctx, ctx.RequestAborted);
             if (err is not null) return Results.BadRequest(new { ok = false, error = new { code = "malformed_json", message = err } });
-            var res = await registry.InvokeAsync("workspace_select", body, null, ctx.RequestAborted);
+            var res = await registry.InvokeClientAsync("workspace_select", body, null, null, ctx.RequestAborted);
             return Results.Json(res, AppConfig.JsonOptions, statusCode: res.Success ? 200 : MapErrorStatusCode(res.ErrorCode));
         });
 
@@ -161,7 +152,8 @@ public static class HttpApiEndpoints
         {
             var (body, err) = await ReadJsonObjectBodyAsync(ctx, ctx.RequestAborted);
             if (err is not null) return Results.BadRequest(new { ok = false, error = new { code = "malformed_json", message = err } });
-            var res = await registry.InvokeAsync("job_start", body, null, ctx.RequestAborted);
+            var res = await registry.InvokeClientAsync("job_start", body, ctx.Request.Headers["X-RAMCA-Workspace"].FirstOrDefault(),
+                ctx.Request.Headers["X-RAMCA-Operation-Id"].FirstOrDefault(), ctx.RequestAborted);
             return Results.Json(res, AppConfig.JsonOptions, statusCode: res.Success ? 202 : MapErrorStatusCode(res.ErrorCode));
         });
 
@@ -201,7 +193,8 @@ public static class HttpApiEndpoints
         {
             var (body, err) = await ReadJsonObjectBodyAsync(ctx, ctx.RequestAborted);
             if (err is not null) return Results.BadRequest(new { ok = false, error = new { code = "malformed_json", message = err } });
-            var res = await registry.InvokeAsync("workflow_run", body, null, ctx.RequestAborted);
+            var res = await registry.InvokeClientAsync("workflow_run", body, ctx.Request.Headers["X-RAMCA-Workspace"].FirstOrDefault(),
+                ctx.Request.Headers["X-RAMCA-Operation-Id"].FirstOrDefault(), ctx.RequestAborted);
             return Results.Json(res, AppConfig.JsonOptions, statusCode: res.Success ? 200 : MapErrorStatusCode(res.ErrorCode));
         });
 
@@ -410,7 +403,7 @@ public static class HttpApiEndpoints
     private static int MapErrorStatusCode(string? code) => code switch
     {
         "not_found" or "unknown_tool" => StatusCodes.Status404NotFound,
-        "invalid_arguments" or "invalid_patch" or "invalid_regex" or "range_out_of_bounds" => StatusCodes.Status400BadRequest,
+        "invalid_arguments" or "invalid_patch" or "invalid_regex" or "range_out_of_bounds" or "workspace_required" or "workspace_conflict" => StatusCodes.Status400BadRequest,
         "workspace_violation" or "authorization_required" or "host_paused" => StatusCodes.Status403Forbidden,
         "stale_file" or "conflict" or "precondition_failed" or "already_exists" or "already_reverted" => StatusCodes.Status409Conflict,
         "timeout" => StatusCodes.Status408RequestTimeout,

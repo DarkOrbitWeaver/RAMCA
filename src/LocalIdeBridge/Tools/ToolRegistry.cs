@@ -132,25 +132,43 @@ public sealed class ToolRegistry
         var definition = Find(toolName);
         if (definition is null)
             return Task.FromResult(ToolResult.Fail("unknown_tool", $"Unknown tool '{toolName}'."));
-        string? root;
+        string? root = null;
         try
         {
-            // Selection must recover even if the previously bound directory was
-            // moved, deleted, or untrusted. The target itself is validated by
-            // workspace_select, not by resolving the old binding.
-            root = definition.Name == "workspace_select" ? null :
-                workspace is null
-                    ? (workspaceSelection is null ? _guard.ActiveWorkspace : null)
-                    : _guard.ResolveTrustedWorkspace(workspace);
+            // A ChatGPT connection may be shared or stateless. Never infer an agent's
+            // project from the host's mutable default or from a previous request.
+            if (definition.Name == "session_switch" && _guard.TrustedWorkspaceCount > 1)
+                return Task.FromResult(ToolResult.Fail("authorization_required", "Session history is shared. Switch it only in the local supervisor."));
+            if (definition.Name != "workspace_select")
+            {
+                if (arguments is not null && arguments.TryGetPropertyValue("workspace", out var node))
+                {
+                    if (node is not JsonValue value || !value.TryGetValue<string>(out var requested) || string.IsNullOrWhiteSpace(requested))
+                        return Task.FromResult(ToolResult.Fail("invalid_arguments", "workspace must be a nonempty trusted alias or path."));
+                    root = _guard.ResolveTrustedWorkspace(requested);
+                    if (workspace is not null && !SameWorkspace(root, _guard.ResolveTrustedWorkspace(workspace)))
+                        return Task.FromResult(ToolResult.Fail("workspace_conflict", "Workspace argument and transport metadata disagree. Nothing executed."));
+                    arguments = (JsonObject)arguments.DeepClone();
+                    arguments.Remove("workspace");
+                }
+                else if (workspace is not null)
+                    root = _guard.ResolveTrustedWorkspace(workspace);
+                else if (definition.RequiresWorkspace || operationId is not null)
+                {
+                    var only = _guard.OnlyTrustedWorkspace();
+                    if (only is null)
+                        return Task.FromResult(ToolResult.Fail("workspace_required", "Pass workspace (trusted alias or path) in this call. No shared default is used."));
+                    root = _guard.ResolveTrustedWorkspace(only);
+                }
+            }
         }
         catch (WorkspaceViolationException ex)
         {
             return Task.FromResult(ToolResult.Fail("workspace_violation", _credentials.Redact(ex.Message)));
         }
-        var context = new ToolExecutionContext(_db.ActiveSessionId, WorkspaceRoot: root, WorkspaceSelection: workspaceSelection);
-        if (workspaceSelection is not null && root is null &&
-            definition.Name is not ("workspace_select" or "workspace_list" or "tool_discover" or "tool_performance" or "tool_doctor"))
-            return Task.FromResult(ToolResult.Fail("workspace_required", "This connection has no selected workspace. Call workspace_select."));
+        // Even stateless workspace_select validates only; it cannot switch the host.
+        var context = new ToolExecutionContext(_db.ActiveSessionId, WorkspaceRoot: root,
+            WorkspaceSelection: workspaceSelection ?? (_ => { }));
         if (operationId is null)
             return InvokeAsync(definition.Name, arguments, context, ct);
         if (root is null)
@@ -165,6 +183,9 @@ public sealed class ToolRegistry
         };
         return InvokeAsync("execute_once", envelope, context, ct);
     }
+
+    private static bool SameWorkspace(string left, string right) =>
+        string.Equals(left, right, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     public async Task<ToolResult> InvokeAsync(
         string toolName,
@@ -204,6 +225,18 @@ public sealed class ToolRegistry
 
         try
         {
+            // Nested jobs, workflows and replay envelopes inherit their outer root.
+            // A nested workspace argument can confirm it, but never redirect it.
+            if (tool.Name != "workspace_select" && args.TryGetPropertyValue("workspace", out var nestedWorkspace))
+            {
+                if (nestedWorkspace is not JsonValue value || !value.TryGetValue<string>(out var requested) || string.IsNullOrWhiteSpace(requested))
+                    return ToolResult.Fail("invalid_arguments", "workspace must be a nonempty trusted alias or path.");
+                var requestedRoot = _guard.ResolveTrustedWorkspace(requested);
+                if (workspace is null || !SameWorkspace(workspace, requestedRoot))
+                    return ToolResult.Fail("workspace_conflict", "Nested workspace differs from the pinned execution workspace. Nothing executed.");
+                args = (JsonObject)args.DeepClone();
+                args.Remove("workspace");
+            }
             using var workspaceScope = workspace is null ? null : _guard.UseInvocationWorkspace(workspace);
             var needsWriteLock = !effectiveReadOnly && !ctx.SkipWriteLock &&
                 workspace is not null &&

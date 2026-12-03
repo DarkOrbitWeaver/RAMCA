@@ -276,9 +276,24 @@ public static class Program
     private static int HandleWorkspaceCommand(PortablePaths paths, IReadOnlyList<string> args)
     {
         paths.EnsureDirectories();
-        var cfg = AppConfig.Load(paths);
-        var guard = new WorkspaceGuard(paths, cfg);
         var sub = args.FirstOrDefault()?.ToLowerInvariant() ?? "list";
+        FileStream? lease = null;
+        if (sub is "add" or "select" or "default" or "remove")
+        {
+            try
+            {
+                lease = new FileStream(Path.Combine(paths.DataDir, "host.lock"),
+                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                Console.Error.WriteLine("RAMCA is running. Press A in its supervisor terminal to add a workspace live, or W to change the local view. Offline config changes require the host to be closed.");
+                return 2;
+            }
+        }
+        using var configLease = lease;
+        var cfg = AppConfig.Load(paths);
+        using var guard = new WorkspaceGuard(paths, cfg);
 
         switch (sub)
         {

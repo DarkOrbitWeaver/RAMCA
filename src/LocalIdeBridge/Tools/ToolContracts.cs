@@ -22,6 +22,14 @@ public sealed record ToolDefinition(
     IReadOnlyList<ToolParameterSpec> Parameters,
     Func<JsonObject, ToolExecutionContext, CancellationToken, Task<ToolResult>> Handler)
 {
+    // Default-deny: newly registered tools require a workspace unless explicitly
+    // identified as discovery, shared history, or addressed by an exact record ID.
+    public bool RequiresWorkspace => Name is not (
+        "workspace_list" or "workspace_select" or "tool_discover" or "tool_performance" or "tool_doctor" or
+        "session_list" or "session_inspect" or "session_switch" or "job_list" or "job_status" or
+        "job_events" or "job_result_slice" or "job_cancel" or "operation_status" or "workflow_status" or
+        "workflow_cancel" or "read_log" or "process_diagnostics");
+
     public JsonObject BuildJsonSchema()
     {
         var props = new JsonObject();
@@ -52,6 +60,13 @@ public sealed record ToolDefinition(
             if (p.Required)
                 required.Add(p.Name);
         }
+
+        if (RequiresWorkspace)
+            props["workspace"] = new JsonObject
+            {
+                ["type"] = "string",
+                ["description"] = "Trusted workspace alias or full path. Required when multiple workspaces are trusted."
+            };
 
         var schema = new JsonObject
         {

@@ -66,6 +66,9 @@ public static class CliClient
             Timeout = TimeSpan.FromSeconds(timeoutSec)
         };
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        var workspace = SetupWizard.GetOpt(rest, "--workspace") ?? Environment.GetEnvironmentVariable("RAMCA_WORKSPACE");
+        if (!string.IsNullOrWhiteSpace(workspace))
+            http.DefaultRequestHeaders.Add("X-RAMCA-Workspace", workspace);
         http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
         try
@@ -367,7 +370,7 @@ public static class CliClient
     {
         var flagsWithValue = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "--endpoint", "--key", "--key-env", "--timeout", "--json-args", "--arg",
+            "--endpoint", "--key", "--key-env", "--timeout", "--json-args", "--arg", "--workspace",
             "--category", "--status", "--limit", "--after", "--start", "--lines", "--contains", "--client", "--home"
         };
         for (var i = 0; i < args.Count; i++)
@@ -444,7 +447,7 @@ public static class CliClient
               LocalIdeBridge cli sessions [--limit 20] [--json]
               LocalIdeBridge cli instructions [--client codex|claude-code|claude-desktop|gemini-cli|http|cli]
 
-            Global flags: --endpoint <url>  --key <key>  --key-env <VAR>  --timeout <sec>  --insecure-tls  --json
+            Global flags: --workspace <alias>  --endpoint <url>  --key <key>  --key-env <VAR>  --timeout <sec>  --insecure-tls  --json
             Exit codes  : 0=ok  2=usage/args  3=auth  4=tool/job error  5=network  6=timeout
             """);
     }

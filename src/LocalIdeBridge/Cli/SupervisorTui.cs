@@ -360,6 +360,11 @@ public sealed class SupervisorTui
                     : "Resumed autonomous execution.";
                 break;
             }
+            case ConsoleKey.A:
+            {
+                PromptAddWorkspace();
+                break;
+            }
             case ConsoleKey.W:
             {
                 CycleWorkspace();
@@ -380,12 +385,41 @@ public sealed class SupervisorTui
         return false;
     }
 
+    private void PromptAddWorkspace()
+    {
+        Console.Write("\x1b[?25h\x1b[2J\x1b[H");
+        try
+        {
+            Console.WriteLine("Add a trusted workspace (agents and jobs keep running).");
+            Console.Write("Folder path (blank = cancel): ");
+            var path = Console.ReadLine()?.Trim().Trim('"');
+            if (string.IsNullOrWhiteSpace(path)) return;
+            var full = WorkspaceGuard.NormalizeRoot(path);
+            _host.Guard.ValidateTrustableDirectory(full);
+            if (!Directory.Exists(full))
+            {
+                Console.Write("Folder does not exist. Create it? [y/N]: ");
+                if (!string.Equals(Console.ReadLine()?.Trim(), "y", StringComparison.OrdinalIgnoreCase)) return;
+                Directory.CreateDirectory(full);
+            }
+            Console.Write("Unique alias (blank = folder name): ");
+            var alias = Console.ReadLine();
+            var name = _host.Guard.RegisterLiveWorkspace(full, alias);
+            _statusBanner = $"Workspace '{name}' added live. Existing agents unchanged.";
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            _statusBanner = $"Workspace registration failed: {ex.Message}";
+        }
+        finally { Console.Write("\x1b[?25l"); }
+    }
+
     private void CycleWorkspace()
     {
         var list = _host.Config.TrustedWorkspaces;
         if (list.Count <= 1)
         {
-            _statusBanner = "Only one trusted workspace configured. Use 'LocalIdeBridge workspace add <path>' to add more.";
+            _statusBanner = "Only one trusted workspace configured. Press A to add another without restarting.";
             return;
         }
         var active = _host.Guard.ActiveWorkspace;
@@ -667,7 +701,7 @@ public sealed class SupervisorTui
         Line("[C] ChatGPT  [E] Endpoint  [K] Key  [I] Instructions  [R] Rotate");
         Line(_activeTab == ViewTab.Board
             ? "[B] Views [C] Room [J] Invite [T] Task [M] Steer [L] Pin [X] Unpin [Q] Quit"
-            : "[W] Workspace  [S] Session  [P] Pause/Resume  [N] Note  [Q] Quit");
+            : "[W] View workspace [A] Add [S] Session [P] Pause [N] Note [Q] Quit");
         sb.Append(ClipAnsi(Style(Fit(_statusBanner, w - 1), UiTone.Muted), w - 1)).Append("\x1b[0m\x1b[K");
         Console.Write(sb.ToString());
     }

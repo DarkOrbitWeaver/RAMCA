@@ -218,8 +218,8 @@ public sealed class McpServer
         // Stateless modern clients frequently reuse JSON-RPC numeric IDs. IDs
         // identify calls within a transport request, not across all clients.
         // Legacy session-bearing clients keep their stable cancellation scope.
-        var dispatchScope = reqSessionId ??
-            (isStateless2026 ? $"stateless-{Guid.NewGuid():N}" : "http");
+        var dispatchScope = isStateless2026 || string.IsNullOrWhiteSpace(reqSessionId)
+            ? $"request-{Guid.NewGuid():N}" : reqSessionId;
 
         if (parsed is JsonArray batch)
         {
@@ -620,7 +620,7 @@ public sealed class McpServer
                         ["tools"] = new JsonObject { ["listChanged"] = false },
                         ["resources"] = new JsonObject { ["listChanged"] = false }
                     },
-                    ["instructions"] = "Use tools/list, workspace_status, and job_start. For disconnect-safe writes use execute_once with a stable operationId.",
+                    ["instructions"] = "Use workspace_list and include workspace on project calls when multiple folders are trusted. Use job_start for long tasks and execute_once for replay-safe writes.",
                     ["ttlMs"] = 60000,
                     ["cacheScope"] = "private"
                 };
@@ -655,7 +655,7 @@ public sealed class McpServer
                         ["version"] = "1.0.0"
                     },
                     ["instructions"] =
-                        "LocalIdeBridge exposes trusted local software-engineering tools (workspace inspection, Roslyn C# semantic code intelligence, atomic file editing/patching, builds, tests, Git, async jobs, and DAG workflows). Start with workspace_status and repo_tree. Use job_start for long-running commands."
+                        "LocalIdeBridge exposes trusted local software-engineering tools (workspace inspection, Roslyn C# semantic code intelligence, atomic file editing/patching, builds, tests, Git, async jobs, and DAG workflows). Start with workspace_list. Pass workspace on each project call when multiple folders are trusted. Use job_start for long-running commands."
                 };
 
                 _logger.Info("mcp", $"Initialized MCP client (protocol={negotiated}{(sid is null ? ", stateless" : $", session={sid[..12]}...")}).");
@@ -708,7 +708,7 @@ public sealed class McpServer
                 try
                 {
                     res = await _registry.InvokeClientAsync(toolName, toolArgs,
-                        workspaceNode?.GetValue<string>() ?? connectionBinding?.Workspace,
+                        workspaceNode?.GetValue<string>(),
                         operationNode?.GetValue<string>(), invocationCts.Token,
                         connectionBinding is null ? null : connectionBinding.SelectWorkspace).ConfigureAwait(false);
                 }
@@ -792,8 +792,10 @@ public sealed class McpServer
                 string text;
                 if (uri == "bridge://workspace/status")
                 {
-                    var st = await _registry.InvokeClientAsync("workspace_status", null, connectionBinding?.Workspace, null, ct,
-                        connectionBinding is null ? null : connectionBinding.SelectWorkspace);
+                    var workspace = (paramsObj["_meta"] as JsonObject)?["ramca/workspace"];
+                    if (workspace is not null && workspace.GetValueKind() != JsonValueKind.String)
+                        return (MakeError(idNode, -32602, "ramca/workspace must be a string."), null, DefaultProtocolVersion);
+                    var st = await _registry.InvokeClientAsync("workspace_status", null, workspace?.GetValue<string>(), null, ct);
                     text = JsonSerializer.Serialize(st, AppConfig.JsonOptions);
                 }
                 else if (uri == "bridge://session/active")

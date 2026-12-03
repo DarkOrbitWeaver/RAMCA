@@ -8,7 +8,7 @@ namespace LocalIdeBridge.Tools;
 public static class DiscoveryTools
 {
     internal static bool IsCompactTool(string name) => name is
-        "workspace_status" or "workspace_select" or "project_context" or
+        "workspace_status" or "workspace_select" or "workspace_list" or "project_context" or
         "text_search" or "filename_search" or "read_context" or "apply_patch" or
         "replace_range" or "job_start" or "job_events" or "job_status" or
         "execute_once" or "operation_status" or "git_status" or "git_diff" or

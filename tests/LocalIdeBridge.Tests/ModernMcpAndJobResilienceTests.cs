@@ -127,7 +127,7 @@ public sealed class ModernMcpAndJobResilienceTests
         using var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var tools = JsonNode.Parse(await response.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray();
-        Assert.Equal(18, tools.Count);
+        Assert.Equal(19, tools.Count);
         Assert.DoesNotContain(tools, t => t?["name"]?.GetValue<string>() == "inspect_type");
         var schema = await sb.Host.Registry.InvokeAsync("tool_discover", new JsonObject { ["query"] = "inspect_type" });
         Assert.True(schema.Success, schema.ErrorMessage);
@@ -169,7 +169,7 @@ public sealed class ModernMcpAndJobResilienceTests
     }
 
     [Fact]
-    public async Task LegacyMcpWorkspaceSelectionIsIsolatedAndCanRecoverAfterDirectoryRemoval()
+    public async Task LegacyMcpSharedOrSeparateConnectionsRequireExplicitWorkspaceWhenMultiple()
     {
         await using var sb = await TestSandbox.CreateAsync();
         var other = Path.Combine(sb.BaseDir, "OtherProject");
@@ -206,15 +206,62 @@ public sealed class ModernMcpAndJobResilienceTests
         var b = await Connect();
         Assert.False((await Call(b, "workspace_select", new { workspace = "other" }))["isError"]!.GetValue<bool>());
         Assert.Equal(sb.WorkspaceDir, sb.Host.Guard.ActiveWorkspace);
-        Assert.False((await Call(a, "create_file", new { path = "a.txt", content = "A" }))["isError"]!.GetValue<bool>());
-        Assert.False((await Call(b, "create_file", new { path = "b.txt", content = "B" }))["isError"]!.GetValue<bool>());
+        Assert.True((await Call(a, "create_file", new { path = "unscoped.txt", content = "bad" }))["isError"]!.GetValue<bool>());
+        Assert.False(File.Exists(Path.Combine(sb.WorkspaceDir, "unscoped.txt")));
+        Assert.False(File.Exists(Path.Combine(other, "unscoped.txt")));
+        Assert.False((await Call(b, "workspace_select", new { workspace = "other" }))["isError"]!.GetValue<bool>());
+        // Simulate two conversations reusing the very same connection.
+        Assert.False((await Call(b, "create_file", new { workspace = "disposable", path = "a.txt", content = "A" }))["isError"]!.GetValue<bool>());
+        Assert.False((await Call(b, "create_file", new { workspace = "other", path = "b.txt", content = "B" }))["isError"]!.GetValue<bool>());
         Assert.True(File.Exists(Path.Combine(sb.WorkspaceDir, "a.txt")));
         Assert.True(File.Exists(Path.Combine(other, "b.txt")));
         Assert.False(File.Exists(Path.Combine(other, "a.txt")));
         Assert.False(File.Exists(Path.Combine(sb.WorkspaceDir, "b.txt")));
         Directory.Delete(other, recursive: true);
         Assert.False((await Call(b, "workspace_select", new { workspace = "disposable" }))["isError"]!.GetValue<bool>());
-        Assert.False((await Call(b, "read_file", new { path = "a.txt" }))["isError"]!.GetValue<bool>());
+        Assert.False((await Call(b, "read_file", new { workspace = "disposable", path = "a.txt" }))["isError"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task LiveRegistrationAndConcurrentStatelessCallsDoNotCrossWorkspaces()
+    {
+        await using var sb = await TestSandbox.CreateAsync();
+        using var client = sb.CreateClient();
+        var other = Path.Combine(sb.BaseDir, "OtherProject");
+        Directory.CreateDirectory(other);
+        Assert.Equal("other", sb.Host.Guard.RegisterLiveWorkspace(other, "other"));
+        Assert.Contains(AppConfig.Load(sb.Host.Paths).TrustedWorkspaces, w => w.Name == "other" && w.Path == other);
+        Assert.Equal(sb.WorkspaceDir, sb.Host.Guard.ActiveWorkspace);
+
+        async Task<JsonNode> Call(string tool, JsonObject args)
+        {
+            using var request = Post(Request("tools/call", new JsonObject { ["name"] = tool, ["arguments"] = args }), routeName: tool);
+            using var response = await client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            return JsonNode.Parse(await response.Content.ReadAsStringAsync())!["result"]!;
+        }
+
+        Assert.False((await Call("workspace_select", new JsonObject { ["workspace"] = "other" }))["isError"]!.GetValue<bool>());
+        Assert.Equal(sb.WorkspaceDir, sb.Host.Guard.ActiveWorkspace);
+        var results = await Task.WhenAll(
+            Call("create_file", new JsonObject { ["workspace"] = "disposable", ["path"] = "same.txt", ["content"] = "A" }),
+            Call("create_file", new JsonObject { ["workspace"] = "other", ["path"] = "same.txt", ["content"] = "B" }));
+        Assert.All(results, result => Assert.False(result["isError"]!.GetValue<bool>()));
+        Assert.Equal("A", await File.ReadAllTextAsync(Path.Combine(sb.WorkspaceDir, "same.txt")));
+        Assert.Equal("B", await File.ReadAllTextAsync(Path.Combine(other, "same.txt")));
+        var missing = await Call("create_file", new JsonObject { ["path"] = "oops.txt", ["content"] = "bad" });
+        Assert.True(missing["isError"]!.GetValue<bool>());
+        Assert.Equal("workspace_required", missing["structuredContent"]!["errorCode"]!.GetValue<string>());
+        var nested = await Call("execute_once", new JsonObject
+        {
+            ["workspace"] = "disposable", ["operationId"] = "cross-test", ["tool"] = "create_file",
+            ["arguments"] = new JsonObject { ["workspace"] = "other", ["path"] = "oops.txt", ["content"] = "bad" }
+        });
+        Assert.True(nested["isError"]!.GetValue<bool>());
+        Assert.Equal("workspace_conflict", nested["structuredContent"]!["errorCode"]!.GetValue<string>());
+        Assert.False(File.Exists(Path.Combine(sb.WorkspaceDir, "oops.txt")));
+        Assert.False(File.Exists(Path.Combine(other, "oops.txt")));
+        Assert.Throws<ArgumentException>(() => sb.Host.Guard.RegisterLiveWorkspace(other, "disposable"));
     }
 
     [Fact]

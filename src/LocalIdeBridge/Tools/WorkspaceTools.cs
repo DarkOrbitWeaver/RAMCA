@@ -24,14 +24,14 @@ public static class WorkspaceTools
         yield return new ToolDefinition(
             Name: "workspace_list",
             Category: "workspace",
-            Description: "Lists all trusted workspaces configured in LocalIdeBridge and shows which workspace is currently active.",
+            Description: "Lists trusted workspace aliases and paths. The active marker is the supervisor view, not a chat's execution target.",
             IsReadOnly: true,
             IsIdempotent: true,
             SideEffects: "None.",
             Parameters: [],
             Handler: (_, ctx, _) =>
             {
-                var active = ctx.WorkspaceSelection is null ? guard.ActiveWorkspace : ctx.WorkspaceRoot;
+                var active = ctx.WorkspaceRoot ?? guard.ActiveWorkspace;
                 var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
                 var items = config.TrustedWorkspaces.Select(w =>
                 {
@@ -48,16 +48,16 @@ public static class WorkspaceTools
 
                 return Task.FromResult(ToolResult.Ok(
                     $"Found {items.Count} trusted workspace(s).",
-                    new { activeWorkspace = active, workspaces = items }));
+                    new { activeWorkspace = active, requiresExplicitWorkspace = items.Count != 1, workspaces = items }));
             });
 
         yield return new ToolDefinition(
             Name: "workspace_select",
             Category: "workspace",
-            Description: "Selects a trusted workspace for this MCP connection, or the local default for unscoped clients.",
+            Description: "Validates a trusted workspace alias or path. Remote calls must include workspace when more than one folder is trusted.",
             IsReadOnly: false,
             IsIdempotent: true,
-            SideEffects: "Changes the selected workspace for subsequent calls in the connection (or unscoped host).",
+            SideEffects: "Updates legacy connection selection, never the remote host's default; local supervisor selection remains separate.",
             Parameters:
             [
                 new("workspace", "string", "Path or configured alias of a trusted workspace.", Required: true)
@@ -69,8 +69,8 @@ public static class WorkspaceTools
                     ? guard.SelectWorkspace(target) : guard.ResolveTrustedWorkspace(target);
                 ctx.WorkspaceSelection?.Invoke(selected);
                 return Task.FromResult(ToolResult.Ok(
-                    $"Selected workspace '{selected}'.",
-                    new { activeWorkspace = selected, sessionId = ctx.SessionId }));
+                    ctx.WorkspaceSelection is null ? $"Selected workspace '{selected}'." : $"Validated workspace '{selected}'. Pass workspace explicitly on multi-workspace calls.",
+                    new { activeWorkspace = selected, sessionId = ctx.SessionId, requiresExplicitWorkspace = guard.TrustedWorkspaceCount != 1 }));
             });
 
         yield return new ToolDefinition(
@@ -141,6 +141,7 @@ public static class WorkspaceTools
                         gitBranch,
                         modifiedOrUntrackedCount = dirtyCount,
                         sessionId = session?.Id ?? db.ActiveSessionId,
+                        historySessionShared = true,
                         sessionToolCalls = session?.ToolCallCount ?? 0,
                         sessionErrors = session?.ErrorCount ?? 0,
                         supervisorSteeringNote = session?.SteeringNote,
