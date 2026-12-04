@@ -17,7 +17,7 @@ internal sealed partial class MainWindow:Form
     private readonly ComboBox workspacePicker=Theme.Combo(),roomPicker=Theme.Combo();
     private readonly Label gitBadge=Theme.Label("Git · not inspected",true), serverBadge=Theme.Label("Starting…",true),
         status=Theme.Label("Starting RAMCA…",true,Theme.Small), inspectorText=Theme.Label("No agent selected",true);
-    private readonly Panel content=Theme.Surface(Theme.Base), approval=Theme.Surface(Theme.C("#221c0f"));
+    private readonly Panel content=Theme.Surface(Theme.Base), approval=Theme.Surface(Theme.ApprovalSurface);
     private readonly Label approvalText=Theme.Label("",false,Theme.Body);
     private readonly Button approveButton,declineButton,pauseButton,connectButton;
     private readonly Panel sidebar=Theme.Surface(Theme.Bar);
@@ -67,7 +67,7 @@ internal sealed partial class MainWindow:Form
 
         var ap=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Padding=new Padding(12,5,8,4)};
         ap.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));ap.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));ap.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        approvalText.AutoSize=false;approvalText.Dock=DockStyle.Fill;approvalText.ForeColor=Theme.Warning;
+        approvalText.AutoSize=false;approvalText.Dock=DockStyle.Fill;approvalText.ForeColor=Theme.WarningText;
         approveButton=Theme.Button("Review approval",ReviewApproval,"check",true);declineButton=Theme.Button("Decline",()=>DecideApproval(false),"close");
         ap.Controls.Add(approvalText,0,0);ap.Controls.Add(approveButton,1,0);ap.Controls.Add(declineButton,2,0);
         approval.Controls.Add(ap);shell.Controls.Add(approval,0,1);approval.Visible=false;
@@ -121,7 +121,7 @@ internal sealed partial class MainWindow:Form
             Host.Logger.OnEvent+=OnLogEvent;
             Host.Registry.OnToolCompletedExact+=OnToolCompleted;
             if(closing)return;
-            serverBadge.Text="● Online";serverBadge.ForeColor=Theme.Success;
+            serverBadge.Text="● Online";serverBadge.ForeColor=Theme.SuccessText;
             SetReady(true);SetStatus("Listener "+Host.BoundLocalUrl+" · "+Host.Registry.All.Count+" tools");
             timer.Start();await RefreshSnapshot();
             if(snapshot.Workspace is null)Navigate("Workspaces");
@@ -129,7 +129,7 @@ internal sealed partial class MainWindow:Form
         catch(OperationCanceledException) when(closing){}
         catch(Exception ex)
         {
-            ExitCode=1;SetStatus("Startup failed: "+ex.Message,true);serverBadge.Text="Offline";serverBadge.ForeColor=Theme.Error;
+            ExitCode=1;SetStatus("Startup failed: "+ex.Message,true);serverBadge.Text="Offline";serverBadge.ForeColor=Theme.ErrorText;
             if(!smoke&&!closing)MessageBox.Show(this,ex.Message,"RAMCA startup",MessageBoxButtons.OK,MessageBoxIcon.Error);
         }
     }
@@ -143,8 +143,8 @@ internal sealed partial class MainWindow:Form
         RenderApproval();
         ticks++;
         // One bounded snapshot poll for the whole desktop, not per pane or AI.
-        // Board messages may arrive without a tool completion (e.g. local owner).
-        if(!loading&&!actionRunning&&(Interlocked.Exchange(ref dirty,0)!=0||ticks%8==0))
+        // Tool completion, log and local owner actions invalidate immediately. A slow 30s fallback detects external state changes without idle churn.
+        if(!loading&&!actionRunning&&(Interlocked.Exchange(ref dirty,0)!=0||ticks%60==0))
             refreshTask=RefreshSnapshot();
     }
     private async Task RefreshSnapshot()
@@ -166,24 +166,21 @@ internal sealed partial class MainWindow:Form
     private Snapshot ReadSnapshot(string? ws,string? roomId)
     {
         var workspaces=Host.Config.TrustedWorkspaces.ToArray();
-        var jobs=Host.Database.ListJobs(limit:100).Where(j=>Same(j.Workspace,ws)).ToArray();
-        var calls=Host.Database.ListToolCalls(limit:150).Where(c=>Same(c.Workspace,ws)).ToArray();
-        var sessions=Host.Database.ListSessions(limit:100).Where(s=>Same(s.Workspace,ws)).ToArray();
-        if(ws is null||!Directory.Exists(ws))return Snapshot.Empty with{Workspace=ws,Workspaces=workspaces,Jobs=jobs,Calls=calls,Sessions=sessions};
+        if(ws is null||!Directory.Exists(ws))return Snapshot.Empty with{Workspace=ws,Workspaces=workspaces};
         var rooms=Host.Board.ListRooms(ws,100).ToArray();
         var room=rooms.FirstOrDefault(r=>r.Id==roomId)??rooms.FirstOrDefault(r=>r.Name=="Engineering")??rooms.FirstOrDefault();
         var candidates=Host.Candidates.ListForSupervisor(ws).ToArray();
-        var candidateRoots=candidates.Select(c=>Path.Combine(paths.SandboxDir,"ramca-candidates",c.Id)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        bool InProject(string path)=>Same(path,ws)||candidateRoots.Contains(path);
+        var roots=new[]{ws}.Concat(candidates.OrderByDescending(c=>c.State!="archived").ThenByDescending(c=>c.UpdatedUtc)
+            .Take(255).Select(c=>Path.Combine(paths.SandboxDir,"ramca-candidates",c.Id))).ToArray();
         return new Snapshot(ws,workspaces,rooms,room,
             room is null?[]:Host.Board.ListAgents(room,100).ToArray(),
             room is null?[]:Host.Board.ReadLatestEvents(room,100).ToArray(),
             room is null?new Dictionary<string,long>():Host.Board.ListAcknowledgments(room),
             room is null?[]:Host.Board.ListTasks(room,100).ToArray(),
             room is null?[]:Host.Board.ListPins(room,100).ToArray(),
-            Host.Database.ListRecentEdits(limit:250).Where(e=>InProject(e.Workspace)).ToArray(),candidates,
-            Host.Database.ListJobs(limit:100).Where(j=>InProject(j.Workspace)).ToArray(),
-            Host.Database.ListToolCalls(limit:150).Where(c=>InProject(c.Workspace)).ToArray(),sessions,
+            Host.Database.ListRecentEdits(limit:100,workspaces:roots).ToArray(),candidates,
+            Host.Database.ListJobs(limit:100,includeResult:false,workspaces:roots).ToArray(),
+            Host.Database.ListToolCalls(limit:100,workspaces:roots).ToArray(),Host.Database.ListSessions(limit:100,workspaces:roots).ToArray(),
             Host.Database.ListWorkspaceGitCheckpoints(ws,50).ToArray());
     }
     private static bool Same(string? a,string? b)=>string.Equals(a,b,StringComparison.OrdinalIgnoreCase);
@@ -206,7 +203,7 @@ internal sealed partial class MainWindow:Form
         UpdatePages();
         pauseButton.Text=Host.Registry.IsPaused?"Resume writes":"Pause writes";
         serverBadge.Text=Host.Registry.IsPaused?"● Paused":"● Online";
-        serverBadge.ForeColor=Host.Registry.IsPaused?Theme.Warning:Theme.Success;
+        serverBadge.ForeColor=Host.Registry.IsPaused?Theme.WarningText:Theme.SuccessText;
         if(!Same(lastGitWorkspace,s.Workspace)){lastGitWorkspace=s.Workspace;gitBadge.Text="Git · refresh in Workspaces";}
         status.Text=$"{s.Agents.Length} registered agents  ·  {s.Jobs.Count(j=>j.Status is "running" or "queued")} active jobs  ·  {Host.Universal.ActiveSessionCount} public keys  ·  {Host.Registry.TotalInvocations} calls";
     }

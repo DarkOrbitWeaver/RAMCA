@@ -125,10 +125,61 @@ public sealed class CandidateTests
         Assert.Equal("integration_diverged",Error(await Call(a,"candidate_integrate",new{candidateId=ida})));
         Assert.True(Directory.Exists(pa));Assert.True(Directory.Exists(pb));
         Assert.Equal("submitted",Text(sa,"state"));Assert.Equal("submitted",Text(sbProposal,"state"));
+        // Archive may never delete a unique proposal or untracked/ignored work.
+        File.WriteAllText(Path.Combine(pa,"local-only.txt"),"keep");
+        Assert.Equal("candidate_dirty",(await sb.Host.Candidates.ArchiveForSupervisorAsync(sb.WorkspaceDir,ida)).ErrorCode);
+        Assert.True(File.Exists(Path.Combine(pa,"local-only.txt")));
+        File.Delete(Path.Combine(pa,"local-only.txt"));
+        Assert.True((await sb.Host.Candidates.ArchiveForSupervisorAsync(sb.WorkspaceDir,ida)).Success);
+        Assert.False(Directory.Exists(pa));
+        Assert.Equal("archived",sb.Host.Candidates.ListForSupervisor(sb.WorkspaceDir).Single(c=>c.Id==ida).State);
+        Assert.Equal("candidate_unavailable",Error(await Call(a,"read_file",new{path="seed.txt"},ida)));
+        Assert.Contains("seed.txt",Ok(await Call(a,"candidate_review",new{candidateId=ida})).ToJsonString());
         var inverse=Ok(await Call(a,"candidate_create",new{title="Undo A only",undoCandidateId=ida}));
         Assert.Null(inverse["mergeFailure"]);
         Assert.Equal("original\n",File.ReadAllText(Path.Combine(Text(inverse,"path"),"seed.txt")));
         Assert.Equal("second",File.ReadAllText(Path.Combine(Text(inverse,"path"),"second.txt")));
         Assert.Equal(target,await Git(sb.WorkspaceDir,"rev-parse","HEAD"));
+    }
+
+    [Fact]
+    public async Task ExactCommitReviewGateRequiresIndependentQaAndLocalApproval()
+    {
+        await using var sb=await TestSandbox.CreateAsync();
+        await Seed(sb.WorkspaceDir);
+        var url=await sb.Host.Universal.StartLocalAsync(default);
+        var (_,ak)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        var (_,bk)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        var (_,ck)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        using var a=Client(url,ak);using var b=Client(url,bk);using var c=Client(url,ck);
+        var lead=Ok(await Call(a,"agent_join",new{username="LEAD"}));
+        var worker=Ok(await Call(b,"agent_join",new{username="WORKER"}));
+        var qa=Ok(await Call(c,"agent_join",new{username="QUALITY"}));
+        var room=sb.Host.Board.ListRooms(sb.WorkspaceDir).Single();
+        var qaid=Text(qa["agent"]!,"id");
+        Ok(await Call(a,"agent_role",new{targetAgentId=qaid,role="qa"}));
+        Assert.Equal("authorization_required",Error(await Call(c,"create_file",new{path="bad.txt",content="no"})));
+        var policy=sb.Host.Board.SetReviewPolicy(room,0,2,true,true);
+        var proposal=Ok(await Call(b,"candidate_create",new{title="Review me"}));
+        var id=Text(proposal,"candidateId");
+        Ok(await Call(b,"create_file",new{path="reviewed.txt",content="verified"},id));
+        Ok(await Call(b,"git_commit",new{message="Reviewable change",stageAll=true},id));
+        var submitted=Ok(await Call(b,"candidate_submit",new{evidence="fixture"},id));
+        var commit=Text(submitted,"submittedCommit");
+        Assert.Equal("review_required",Error(await Call(a,"candidate_integrate",new{candidateId=id})));
+        Assert.Equal("authorization_required",Error(await Call(b,"candidate_decide",new{candidateId=id,commit,decision="approve",evidence="own review"})));
+        Assert.Equal("stale_review",Error(await Call(c,"candidate_decide",new{candidateId=id,commit=new string('0',40),decision="approve",evidence="wrong"})));
+        Ok(await Call(a,"candidate_decide",new{candidateId=id,commit,decision="approve",evidence="checked diff"}));
+        Assert.Equal("review_required",Error(await Call(a,"candidate_integrate",new{candidateId=id})));
+        Ok(await Call(c,"candidate_decide",new{candidateId=id,commit,decision="request_changes",evidence="needs tests"}));
+        Assert.Equal("review_required",Error(await Call(a,"candidate_integrate",new{candidateId=id})));
+        Ok(await Call(c,"candidate_decide",new{candidateId=id,commit,decision="approve",evidence="verified tests"}));
+        Assert.Null(Ok(await Call(a,"candidate_reviews",new{candidateId=id}))["blocker"]);
+        // Even two approvals never replace local owner approval.
+        Assert.Equal("approval_unavailable",Error(await Call(a,"candidate_integrate",new{candidateId=id})));
+        sb.Host.Board.RevokeAgent(room,qaid);
+        Assert.Equal("review_required",Error(await Call(a,"candidate_integrate",new{candidateId=id})));
+        Assert.False(File.Exists(Path.Combine(sb.WorkspaceDir,"reviewed.txt")));
+        Assert.Equal(policy.Revision,sb.Host.Board.GetReviewPolicy(sb.WorkspaceDir).Revision);
     }
 }

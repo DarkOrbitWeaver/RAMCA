@@ -11,7 +11,7 @@ namespace Ramca.Desktop;
 // Explicit opt-in, isolated home, loopback only. Never uses the live portable state.
 internal static class DesktopSmoke
 {
-    internal static int Run(string directory)
+    internal static int Run(string directory,string preset="graphite")
     {
         var root=Path.GetFullPath(directory);
         if(Directory.Exists(root)||File.Exists(root))return 2;
@@ -22,7 +22,7 @@ internal static class DesktopSmoke
         var ws=Path.Combine(paths.SandboxDir,"fixture");
         Directory.CreateDirectory(ws);
         File.WriteAllText(Path.Combine(ws,"sample.txt"),"Original\n");
-        var cfg=new AppConfig{SetupCompleted=true};
+        var cfg=new AppConfig{SetupCompleted=true,DesktopTheme=preset};Theme.ApplyPreset(preset);
         cfg.Connection.Port=0;cfg.Connection.ListenHost="127.0.0.1";
         cfg.AddTrustedWorkspace(ws,"Fixture",true);cfg.Save(paths);
         var passed=new List<string>();
@@ -83,6 +83,13 @@ internal static class DesktopSmoke
                 await form.SmokeInspectAndUndo(edit["editId"]!.GetValue<string>());
                 Require(File.ReadAllText(Path.Combine(ws,"sample.txt"))=="Original\n","Owner undo restored verified snapshot");
                 passed.Add("Authenticated named edits, private reply, task, pin, and owner undo verified.");
+                using(var process=Process.GetCurrentProcess())
+                {
+                    process.Refresh();var cpu=process.TotalProcessorTime;var elapsed=Stopwatch.StartNew();
+                    await Task.Delay(5000);process.Refresh();
+                    var cpuSeconds=(process.TotalProcessorTime-cpu).TotalSeconds;
+                    passed.Add($"Measured idle desktop: working set {process.WorkingSet64/1048576.0:F1} MiB, private bytes {process.PrivateMemorySize64/1048576.0:F1} MiB, CPU {100*cpuSeconds/elapsed.Elapsed.TotalSeconds:F2}% of one logical core over {elapsed.Elapsed.TotalSeconds:F2}s.");
+                }
                 code=0;
             }
             catch(Exception ex){passed.Add("FAIL: "+ex.GetType().Name+": "+ex.Message+"\n"+ex.StackTrace);}

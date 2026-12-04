@@ -16,15 +16,15 @@ internal static class NativeAppearance
     internal static bool MotionEnabled=>SystemParametersInfo(0x1042,0,out var enabled,0)&&enabled;
     internal static void Apply(Form form)
     {
-        int enabled=1;
+        int enabled=Theme.Light?0:1;
         DwmSetWindowAttribute(form.Handle,20,ref enabled,sizeof(int));
         int caption=ColorTranslator.ToWin32(Theme.Bar),text=ColorTranslator.ToWin32(Theme.Text),border=ColorTranslator.ToWin32(Theme.Border);
         DwmSetWindowAttribute(form.Handle,35,ref caption,sizeof(int));DwmSetWindowAttribute(form.Handle,36,ref text,sizeof(int));DwmSetWindowAttribute(form.Handle,34,ref border,sizeof(int));
     }
     internal static void DarkControl(Control c)
     {
-        c.HandleCreated+=(_,_)=>SetWindowTheme(c.Handle,"DarkMode_Explorer",null);
-        if(c.IsHandleCreated)SetWindowTheme(c.Handle,"DarkMode_Explorer",null);
+        c.HandleCreated+=(_,_)=>SetWindowTheme(c.Handle,Theme.Light?"Explorer":"DarkMode_Explorer",null);
+        if(c.IsHandleCreated)SetWindowTheme(c.Handle,Theme.Light?"Explorer":"DarkMode_Explorer",null);
     }
     internal static Point ReadScroll(RichTextBox box){Point p=default;SendMessage(box.Handle,0x04DD,IntPtr.Zero,ref p);return p;}
     internal static void RestoreScroll(RichTextBox box,Point p)=>SendMessage(box.Handle,0x04DE,IntPtr.Zero,ref p);

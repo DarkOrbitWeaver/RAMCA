@@ -254,6 +254,9 @@ public sealed class WorkspaceGuard : IDisposable
             throw new WorkspaceViolationException("Direct access to Git metadata is forbidden; use the Git tools.");
         if (forWrite || forDelete)
         {
+            UniversalAgentAccess.Current?.RequireEditArea(relPath);
+            if(forDelete&&UniversalAgentAccess.Current is {Collaborative:true} named&&!named.AllowsCapability("delete_rename"))
+                throw new UnauthorizedAccessException("Owner or Director restricted deletion and rename.");
             if (forWrite && !_config.Autonomy.AllowFileWrites)
                 throw new WorkspaceViolationException("File writes are disabled by autonomy configuration.");
             if (forDelete && !_config.Autonomy.AllowFileDeletes)
@@ -315,6 +318,29 @@ public sealed class WorkspaceGuard : IDisposable
     {
         var root = workspaceRoot ?? ActiveWorkspace;
         if (string.IsNullOrWhiteSpace(root)) return null;
+        var local=ReadRepoPolicy(root);
+        if(AgentCandidates.CurrentRoot is not {} candidate ||
+            AgentCandidates.CurrentProject is not {} project ||
+            !string.Equals(NormalizeRoot(root),NormalizeRoot(candidate),PathComparison))
+            return local;
+        // A detached checkout must never resurrect an older permissive policy.
+        // Both the current project ceiling and candidate restrictions apply.
+        var ceiling=ReadRepoPolicy(project);
+        if(ceiling is null)return local;
+        if(local is null)return ceiling;
+        static bool? And(bool? a,bool? b)=>a==false||b==false?false:a==true&&b==true?true:null;
+        return new RepoPolicy{
+            ReadOnlyPaths=ceiling.ReadOnlyPaths.Concat(local.ReadOnlyPaths).Distinct().ToList(),
+            DeniedPaths=ceiling.DeniedPaths.Concat(local.DeniedPaths).Distinct().ToList(),
+            ApprovedProjectExecutables=ceiling.ApprovedProjectExecutables.Intersect(local.ApprovedProjectExecutables,StringComparer.OrdinalIgnoreCase).ToList(),
+            AllowGitPush=And(ceiling.AllowGitPush,local.AllowGitPush),
+            AllowFileDeletes=And(ceiling.AllowFileDeletes,local.AllowFileDeletes),
+            AllowShellScripts=And(ceiling.AllowShellScripts,local.AllowShellScripts)
+        };
+    }
+
+    private static RepoPolicy? ReadRepoPolicy(string root)
+    {
         var policyFile = Path.Combine(root, ".localidebridge.json");
         if (!File.Exists(policyFile)) return null;
 

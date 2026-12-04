@@ -8,12 +8,13 @@ internal static class Program
     public static int Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
-        if (args.Length == 2 && args[0] == "--smoke-test")
-            return DesktopSmoke.Run(args[1]);
+        if (args.Length is 2 or 3 && args[0] == "--smoke-test")
+            return DesktopSmoke.Run(args[1],args.Length==3?args[2]:"graphite");
         var home = Array.IndexOf(args,"--home");
         try
         {
             var paths=new PortablePaths(home>=0 && home+1<args.Length ? args[home+1] : null);
+            Theme.ApplyPreset(AppConfig.Load(paths).DesktopTheme);
             using var form=new MainWindow(paths);
             Application.Run(form);
             return form.ExitCode;

@@ -1,4 +1,5 @@
 using LocalIdeBridge.Tools;
+using LocalIdeBridge.Core;
 using Microsoft.Data.Sqlite;
 namespace LocalIdeBridge.Storage;
 
@@ -8,7 +9,7 @@ public sealed record AgentPolicy(string AgentId,long Revision,string[] OwnerDeni
 }
 public sealed partial class AgentBoardStore
 {
-    public static IReadOnlyList<string> CapabilityGroups {get;}=Array.AsReadOnly(new[]{"source_read","source_edit","git_read","git_commit","build_test","candidate","integration","task_admin","pin_admin","invite"});
+    public static IReadOnlyList<string> CapabilityGroups {get;}=Array.AsReadOnly(new[]{"source_read","source_edit","git_read","git_commit","build_test","candidate","integration","task_admin","pin_admin","invite","unassigned_edits","review_approve","role_admin","delete_rename"});
     private static AgentPolicy ReadPolicy(SqliteConnection conn,SqliteTransaction? tx,string id)
     {
         using var cmd=Cmd(conn,tx,"SELECT revision,owner_denied,director_denied FROM board_policies WHERE agent_id=$id;",("$id",id));
@@ -40,11 +41,35 @@ public sealed partial class AgentBoardStore
             author=r.GetString(2),kind=r.GetString(3),body=body.Length>480?body[..480]:body,truncated=body.Length>480},
             next="Read board_sync or agent_resume; acknowledge only fully processed events."};
     }
+    // Expired or previous-generation claims never authorize a new mutation.
+    // This is a file-tool boundary, not a sandbox around trusted build code.
+    public void RequireEditArea(BoardRoom room,string id,string credential,string relativePath)
+    {
+        using var conn=Open();
+        var actor=ValidateAgent(conn,null,room.Id,id,credential);
+        if(!ReadPolicy(conn,null,id).Denied.Contains("unassigned_edits"))return;
+        var path=WorkAreaPath(room,relativePath);
+        using var cmd=Cmd(conn,null,"""
+            SELECT work_area,lease_until FROM board_tasks
+            WHERE room_id=$room AND owner_id=$id AND owner_generation=$generation AND status='in_progress';
+            """,("$room",room.Id),("$id",id),("$generation",actor.Generation));
+        using var reader=cmd.ExecuteReader();
+        while(reader.Read())
+        {
+            if(reader.IsDBNull(1)||Time(reader.GetString(1))<=DateTimeOffset.UtcNow)continue;
+            var area=WorkAreaPath(room,reader.IsDBNull(0)?null:reader.GetString(0));
+            if(WorkspaceGuard.IsEqualOrInside(path,area))return;
+        }
+        throw new UnauthorizedAccessException("Task-scoped editing requires a current claimed work area covering the file.");
+    }
+
     public static string? Capability(ToolDefinition tool,System.Text.Json.Nodes.JsonObject args)
     {
         if(tool.Name=="board_task" && !string.Equals(args.OptionalString("action"),"list",StringComparison.OrdinalIgnoreCase))return "task_admin";
         if(tool.Name=="board_pin" && !string.Equals(args.OptionalString("action"),"list",StringComparison.OrdinalIgnoreCase))return "pin_admin";
         if(tool.Name=="board_invite")return "invite";
+        if(tool.Name=="candidate_decide")return "review_approve";
+        if(tool.Name=="agent_role")return "role_admin";
         if(tool.Name=="candidate_integrate"||tool.Name=="candidate_reconcile")return "integration";
         if(tool.Name.StartsWith("candidate_",StringComparison.Ordinal))return "candidate";
         return tool.Category switch {
@@ -98,6 +123,7 @@ public sealed partial class AgentBoardStore
                 ("$room",room.Id),("$id",target)))revoke.ExecuteNonQuery();
             using(var ev=Cmd(conn,tx,"INSERT INTO board_events(room_id,author_id,target_id,kind,body,created_at) VALUES($room,'owner',$id,'decision','Owner revoked prior attachment. A new owner invitation is required.',$now);",
                 ("$room",room.Id),("$id",target),("$now",Utc())))ev.ExecuteNonQuery();
+            using(var reviews=Cmd(conn,tx,"UPDATE board_candidate_reviews SET decision='withdrawn' WHERE reviewer_id=$id;",("$id",target)))reviews.ExecuteNonQuery();
             tx.Commit();Signal(room.Id);
         }
     }
@@ -110,6 +136,7 @@ public sealed partial class AgentBoardStore
             using var conn=Open();using var tx=conn.BeginTransaction();
             using(var exists=Cmd(conn,tx,"SELECT COUNT(*) FROM board_agents WHERE room_id=$room AND id=$id;",("$room",room.Id),("$id",target)))
                 if(Convert.ToInt64(exists.ExecuteScalar())!=1)throw new KeyNotFoundException("Agent not in room.");
+            using(var reviews=Cmd(conn,tx,"UPDATE board_candidate_reviews SET decision='withdrawn' WHERE reviewer_id IN (SELECT id FROM board_agents WHERE room_id=$room AND (role='coordinator' OR id=$id));",("$room",room.Id),("$id",target)))reviews.ExecuteNonQuery();
             using(var demote=Cmd(conn,tx,"UPDATE board_agents SET role='worker' WHERE room_id=$room AND lower(role)='coordinator' AND id<>$id;",("$room",room.Id),("$id",target)))demote.ExecuteNonQuery();
             using(var promote=Cmd(conn,tx,"UPDATE board_agents SET role='coordinator' WHERE room_id=$room AND id=$id;",("$room",room.Id),("$id",target)))promote.ExecuteNonQuery();
             // Earlier unredeemed invitations cannot resurrect old leadership.

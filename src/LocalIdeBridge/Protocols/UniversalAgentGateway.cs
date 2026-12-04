@@ -290,7 +290,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
                 catch(Exception) { }
             }
             return Results.Json(payload, AppConfig.JsonOptions, statusCode: result.Success ? 200 :
-                result.ErrorCode is "authorization_required" or "workspace_conflict" or "workspace_violation" ? 403 :
+                result.ErrorCode is "authorization_required" or "workspace_conflict" or "workspace_violation" or "policy_denied" ? 403 :
                 result.ErrorCode is "unknown_tool" or "not_found" ? 404 : 422);
         });
         try

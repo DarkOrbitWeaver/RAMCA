@@ -95,4 +95,31 @@ public sealed class AgentPolicyTests
         Assert.False(denied.Success);
         Assert.False(File.Exists(Path.Combine(sb.WorkspaceDir,"denied.txt")));
     }
+
+    [Fact]
+    public async Task TaskScopedEditsRequireCurrentLeaseAndRejectOutOfAreaWrites()
+    {
+        await using var sb=await TestSandbox.CreateAsync();
+        var url=await sb.Host.Universal.StartLocalAsync(default);
+        var (_,key)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        using var a=Client(url,key);
+        var joined=Ok(await Call(a,"agent_join",new{username="SCOPED"}));
+        var id=Id(joined);
+        var room=sb.Host.Board.ListRooms(sb.WorkspaceDir).Single();
+        sb.Host.Board.SetPolicy(room,id,0,new[]{"unassigned_edits"});
+        Assert.Equal("authorization_required",Error(await Call(a,"create_file",new{path="outside.txt",content="no"})));
+        var task=sb.Host.Board.CreateSupervisorTask(room,"Area","Edit only feature folder","feature");
+        var assigned=sb.Host.Board.ChangeSupervisorTask(room,task.Id,"assign",task.Revision,assigneeId:id);
+        Ok(await Call(a,"create_file",new{path="feature/inside.txt",content="yes"}));
+        Assert.Equal("authorization_required",Error(await Call(a,"create_file",new{path="feature-other/outside.txt",content="no"})));
+        Assert.Equal("authorization_required",Error(await Call(a,"execute_once",new{operationId="outside",tool="create_file",arguments=new{path="outside.txt",content="no"}})));
+        var (_,newKey)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        using var b=Client(url,newKey);
+        Ok(await Call(b,"agent_join",new{username="SCOPED",agentId=id,resumeCredential=joined["resumeCredential"]!.GetValue<string>()}));
+        Assert.Equal("authorization_required",Error(await Call(b,"create_file",new{path="feature/stale.txt",content="no"})));
+        sb.Host.Board.ChangeSupervisorTask(room,task.Id,"assign",assigned.Revision,evidence:"Reconciled old generation",assigneeId:id);
+        Ok(await Call(b,"create_file",new{path="feature/resumed.txt",content="yes"}));
+        Assert.False(File.Exists(Path.Combine(sb.WorkspaceDir,"outside.txt")));
+        Assert.False(File.Exists(Path.Combine(sb.WorkspaceDir,"feature","stale.txt")));
+    }
 }

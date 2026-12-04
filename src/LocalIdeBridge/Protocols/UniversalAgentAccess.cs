@@ -42,6 +42,20 @@ public sealed class UniversalAgentAccess
         var policy=denied is null?a.Store.GetPolicy(target):a.Store.SetPolicy(a.Room,target,revision,denied,actor.Id,a.Credential);
         return ToolResult.Ok("Effective restrictions (host ceilings also apply).",new{policy,groups=AgentBoardStore.CapabilityGroups});
     }
+    internal ToolResult ChangeRole(string target,string role)
+    {
+        var a=Volatile.Read(ref _attachment)??throw new UnauthorizedAccessException("Join first.");
+        a.Store.ChangeMemberRole(a.Room,target,role,a.Agent.Id,a.Credential);
+        return ToolResult.Ok("Member role changed; previous review decisions withdrawn.",new{agentId=target,role});
+    }
+    internal ToolResult DecideCandidate(AgentCandidate candidate,string commit,string decision,string evidence)
+    {
+        var a=Volatile.Read(ref _attachment)??throw new UnauthorizedAccessException("Join first.");
+        if(candidate.State!="submitted"||candidate.SubmittedCommit!=commit)
+            return ToolResult.Fail("stale_review","Review must identify the exact submitted commit.");
+        var result=a.Store.RecordCandidateReview(a.Room,a.Agent.Id,a.Credential,candidate.Id,commit,candidate.AgentId,decision,evidence);
+        return ToolResult.Ok("Recorded exact-commit review decision.",result);
+    }
     internal ToolResult Resume(StateDatabase db,AgentCandidates candidates)
     {
         var a=Volatile.Read(ref _attachment)??throw new UnauthorizedAccessException("Join first.");
@@ -56,7 +70,7 @@ public sealed class UniversalAgentAccess
             tasks=a.Store.ListTasks(a.Room,100).Where(t=>t.OwnerId==agent.Id).Take(8).Select(t=>new{t.Id,t.Title,t.Status,t.Revision,t.OwnerGeneration,t.LeaseUntil,t.WorkArea,details=Preview(t.Details,600),truncated=t.Details.Length>600}),
             candidates=candidates.ListForSupervisor(a.Room.Workspace).Where(c=>c.AgentId==agent.Id).Select(c=>new{c.Id,c.Title,c.State,c.BaseCommit,c.SubmittedCommit}),
             edits=db.ListRecentEdits(agent.Id,12).Select(e=>new{e.EditId,e.RelativePath,e.Operation,e.AfterSha256,e.Reverted}),
-            jobs=db.ListJobs(agent.Id,limit:10).Select(j=>new{j.Id,j.ToolName,j.Status,j.Workspace}),
+            jobs=db.ListJobs(agent.Id,limit:10,includeResult:false).Select(j=>new{j.Id,j.ToolName,j.Status,j.Workspace}),
             pins=a.Store.ListPins(a.Room,8).Select(p=>new{p.Key,p.Title,p.Revision,body=Preview(p.Body,400),truncated=p.Body.Length>400}),note="Previews may be truncated. Read exact events and tasks before acknowledging or changing work."});
     }
     internal object? Notification()
@@ -75,6 +89,13 @@ public sealed class UniversalAgentAccess
         var a=Volatile.Read(ref _attachment)??throw new UnauthorizedAccessException("Join an agent identity first.");
         if(!IsActive) throw new UnauthorizedAccessException("Invitation revoked.");
         a.Store.Authenticate(a.Room,a.Agent.Id,a.Credential);
+    }
+    internal void RequireEditArea(string relativePath)
+    {
+        if(!Collaborative)return;
+        var a=Volatile.Read(ref _attachment)??throw new UnauthorizedAccessException("Join first.");
+        if(!IsActive)throw new UnauthorizedAccessException("Invitation revoked.");
+        a.Store.RequireEditArea(a.Room,a.Agent.Id,a.Credential,relativePath);
     }
     public bool AllowsCapability(string group)
     {
@@ -205,7 +226,7 @@ public sealed class UniversalAgentAccess
     public bool AllowsForConnection(ToolDefinition tool)
     {
         if (!Collaborative) return Allows(tool);
-        if (tool.Name is "agent_join" or "agent_history" or "agent_resume" or "agent_policy" or "candidate_create" or "candidate_list" or
+        if (tool.Name is "agent_join" or "agent_history" or "agent_resume" or "agent_policy" or "agent_role" or "candidate_decide" or "candidate_reviews" or "candidate_create" or "candidate_list" or
             "candidate_review" or "candidate_submit" or "candidate_integrate" or "candidate_reconcile" or "git_commit" or "git_checkpoint") return true;
         if (tool.Category == "board")
             return tool.Name is "board_sync" or "board_wait" or "board_post" or "board_ack" or
@@ -283,7 +304,7 @@ public sealed class UniversalAgentAccess
             if (AgentCandidates.CheckCurrent(tool) is { } candidateDenied) return candidateDenied;
             if (tool.Name is "git_commit" or "git_checkpoint" && !CanUseCandidate(ExecutionWorkspace))
                 return ToolResult.Fail("candidate_required","Direct shared Git mutations are owner-only. Commit in a private candidate.");
-            if (actor.Role=="reviewer" && tool.Category=="editing" && !tool.IsReadOnly)
+            if (actor.Role is "reviewer" or "qa" && !tool.IsReadOnly && (tool.Category is "editing" or "git" || tool.Name.StartsWith("candidate_",StringComparison.Ordinal)&&tool.Name!="candidate_decide"))
                 return ToolResult.Fail("authorization_required","Reviewer role cannot edit source.");
             if (tool.Name is "replace_range" or "delete_file" or "rename_file" ||
                 tool.Name == "create_file" && args.OptionalBool("overwrite", false))

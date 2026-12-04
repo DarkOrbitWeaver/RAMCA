@@ -266,7 +266,7 @@ public sealed class ToolRegistry
                 workspace is not null &&
                 (tool.Category is "editing" or "git" or "build" or "execution" or "test" ||
                  tool.Name.Equals("compiler_diagnostics", StringComparison.OrdinalIgnoreCase) ||
-                 tool.Name is "board_join" or "board_task" or "agent_join" or "candidate_create" or "candidate_submit" or "candidate_integrate" or "candidate_reconcile" or "agent_policy");
+                 tool.Name is "board_join" or "board_task" or "agent_join" or "candidate_create" or "candidate_submit" or "candidate_integrate" or "candidate_reconcile" or "agent_policy" or "agent_role" or "candidate_decide");
 
             if (needsWriteLock)
             {

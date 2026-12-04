@@ -44,6 +44,18 @@ public sealed class AppConfig
     public RetentionSettings Retention { get; set; } = new();
     public ResourceSettings Resources { get; set; } = new();
     public TuiSettings Tui { get; set; } = new();
+    public string DesktopTheme { get; set; } = "graphite";
+    public void SaveSupervisorDesktopTheme(PortablePaths paths,string theme)
+    {
+        if(theme is not ("graphite" or "violet" or "mono" or "light"))throw new ArgumentException("Unknown desktop theme.");
+        lock(_workspaceConfigLock)
+        {
+            var copy=JsonSerializer.Deserialize<AppConfig>(JsonSerializer.Serialize(this,JsonOptions),JsonOptions)!;
+            copy.DesktopTheme=theme;
+            copy.Save(paths);
+            DesktopTheme=theme;
+        }
+    }
     public IntegrationSettings Integrations { get; set; } = new();
 
     public static readonly JsonSerializerOptions JsonOptions = new()

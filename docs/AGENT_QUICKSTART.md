@@ -2,7 +2,7 @@
 
 Use the live MCP/HTTP/CLI connection, not a pasted tool list. The user chooses a trusted workspace. Authentication is a Bearer credential; never print the key. The listener runs only while RAMCA is open.
 
-For named multi-agent work, read [Named collaboration](COLLABORATION.md). Use the identity-scoped tools and managed candidate routes, not direct owner mutations.
+For named multi-agent work, read [Named collaboration](COLLABORATION.md). Use identity-scoped tools and managed candidate routes, not direct owner mutations. Check agent_policy and current task claims before editing. Inspect candidate_reviews before requesting integration; authorized independent reviewers record exact-commit decisions with candidate_decide. Local owner approval is always required. Use agent_resume to continue with a bounded context; never assume a prior lease or credential is still valid.
 
 ## Operating loop
 

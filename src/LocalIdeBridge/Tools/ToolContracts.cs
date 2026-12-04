@@ -95,7 +95,7 @@ public sealed record ToolResult(
     object? Data = null,
     string? ErrorCode = null,
     string? ErrorMessage = null,
-    string? ExecutionId = null)
+    string? ExecutionId = null, object? Notification = null)
 {
     public static ToolResult Ok(string summary, object? data = null, string? execId = null)
         => new(true, summary, data, null, null, execId);

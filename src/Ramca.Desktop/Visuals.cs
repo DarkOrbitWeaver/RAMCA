@@ -11,6 +11,31 @@ internal static class Theme
         Raised=C("#1a1a20"), Border=C("#26262e"), Text=C("#e6e6ea"), Muted=C("#9a9aa6"),
         Accent=C("#3a74c4"), AccentText=C("#8fb8ee"), Selection=C("#182234"),
         Success=C("#5fc58a"), Warning=C("#e8b64f"), Error=C("#e5646e");
+    internal static string Preset{get;private set;}="graphite";
+    internal static bool Light=>Preset=="light";
+    internal static Color AccentHover=C("#4787d7"),NeutralHover=C("#24242d"),ApprovalSurface=C("#221c0f");
+    internal static Color AddedSurface=C("#12261a"),RemovedSurface=C("#2a161a");
+    internal static Color AddedText=>Light?C("#23673c"):Success;
+    internal static Color RemovedText=>Light?C("#a22d39"):Error;
+    internal static Color WarningText=>Light?C("#855b0e"):Warning;
+    internal static Color SuccessText=>Light?C("#23673c"):Success;
+    internal static Color ErrorText=>Light?C("#a22d39"):Error;
+    // Loaded before controls exist so native HWNDs and rich-text formatting
+    // never retain old palette colors. Explicit restart preserves active jobs.
+    internal static void ApplyPreset(string? preset)
+    {
+        Preset=preset is "violet" or "mono" or "light"?preset:"graphite";
+        var palette=Preset switch
+        {
+            "violet"=>new[]{"#0d0c13","#11101a","#15131f","#1c1929","#262338","#e6e6ea","#9a9aa6","#54489e","#b8acee","#25203d","#6959b6","#28233c"},
+            "mono"=>new[]{"#0f0f10","#121213","#161617","#1d1d1f","#2a2a2c","#e6e6ea","#9a9aa6","#5a606b","#b9c2cf","#24262b","#6f7785","#29292b"},
+            "light"=>new[]{"#f6f6f8","#ededf1","#ffffff","#ebebf0","#d9d9e0","#1c1c22","#5c5c68","#2f64b0","#24579e","#dde8f8","#3c74c4","#e2e2e8"},
+            _=>new[]{"#0e0e11","#111115","#141418","#1a1a20","#26262e","#e6e6ea","#9a9aa6","#3a74c4","#8fb8ee","#182234","#4787d7","#24242d"}
+        };
+        Base=C(palette[0]);Bar=C(palette[1]);Panel=C(palette[2]);Raised=C(palette[3]);Border=C(palette[4]);Text=C(palette[5]);
+        Muted=C(palette[6]);Accent=C(palette[7]);AccentText=C(palette[8]);Selection=C(palette[9]);AccentHover=C(palette[10]);NeutralHover=C(palette[11]);
+        ApprovalSurface=C(Light?"#fff2d7":"#221c0f");AddedSurface=C(Light?"#e1f3e7":"#12261a");RemovedSurface=C(Light?"#f9e3e6":"#2a161a");
+    }
     internal static readonly Font Body=new("Segoe UI",9.75f), Small=new("Segoe UI",8.5f),
         Bold=new("Segoe UI",9.75f,FontStyle.Bold), Heading=new("Segoe UI",15,FontStyle.Bold),
         Mono=new("Consolas",9.5f);
@@ -68,10 +93,10 @@ internal static class Theme
         view.SuspendLayout();view.Clear();
         foreach(var line in diff.Split('\n'))
         {
-            view.SelectionColor=line.StartsWith("+")&&!line.StartsWith("+++")?Success:
-                line.StartsWith("-")&&!line.StartsWith("---")?Error:line.StartsWith("@@")?AccentText:Text;
-            view.SelectionBackColor=line.StartsWith("+")&&!line.StartsWith("+++")?C("#12261a"):
-                line.StartsWith("-")&&!line.StartsWith("---")?C("#2a161a"):Panel;
+            view.SelectionColor=line.StartsWith("+")&&!line.StartsWith("+++")?AddedText:
+                line.StartsWith("-")&&!line.StartsWith("---")?RemovedText:line.StartsWith("@@")?AccentText:Text;
+            view.SelectionBackColor=line.StartsWith("+")&&!line.StartsWith("+++")?AddedSurface:
+                line.StartsWith("-")&&!line.StartsWith("---")?RemovedSurface:Panel;
             view.AppendText(line.TrimEnd('\r')+Environment.NewLine);
         }
         view.Select(0,0);view.ScrollToCaret();view.ResumeLayout();
@@ -129,10 +154,10 @@ internal sealed class RamcaButton:Button
         using var path=new GraphicsPath();float r=6;
         path.AddArc(rect.X,rect.Y,r*2,r*2,180,90);path.AddArc(rect.Right-r*2,rect.Y,r*2,r*2,270,90);
         path.AddArc(rect.Right-r*2,rect.Bottom-r*2,r*2,r*2,0,90);path.AddArc(rect.X,rect.Bottom-r*2,r*2,r*2,90,90);path.CloseFigure();
-        var bg=!Enabled?Theme.Bar:pressed?Theme.Selection:Selected?Theme.Selection:Primary?Mix(Theme.Accent,Theme.C("#4787d7"),hoverAmount):Mix(Ghost?Theme.OpaqueParent(this):Theme.Raised,Theme.C("#24242d"),hoverAmount);
+        var bg=!Enabled?Theme.Bar:pressed?Theme.Selection:Selected?Theme.Selection:Primary?Mix(Theme.Accent,Theme.AccentHover,hoverAmount):Mix(Ghost?Theme.OpaqueParent(this):Theme.Raised,Theme.NeutralHover,hoverAmount);
         using var brush=new SolidBrush(bg);g.FillPath(brush,path);
         using var pen=new Pen(Focused?Theme.AccentText:Selected?Theme.Accent:Ghost?bg:Theme.Border,Focused?2:1);g.DrawPath(pen,path);
-        var fg=Enabled?Theme.Text:Theme.Muted;
+        var fg=Enabled?(Primary&&!Selected?Color.White:Theme.Text):Theme.Muted;
         int x=12;
         if(IconKey.Length>0){Glyph.Draw(g,IconKey,new Rectangle(x,(Height-18)/2,18,18),fg);x+=24;}
         TextRenderer.DrawText(g,Text,Font,new Rectangle(x,0,Math.Max(1,Width-x-8),Height),fg,TextFormatFlags.VerticalCenter|TextFormatFlags.Left|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine);

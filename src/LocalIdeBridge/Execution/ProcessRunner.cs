@@ -381,12 +381,23 @@ public sealed partial class ProcessRunner
 
         var repoPolicy = _guard.LoadRepoPolicy(wsRoot);
         var baseName = Path.GetFileNameWithoutExtension(executable);
-        if (managedWorktree && (!baseName.Equals("git",StringComparison.OrdinalIgnoreCase) ||
-            arguments.Count != 5 || arguments[0] != "worktree" || arguments[1] != "add" ||
-            arguments[2] != "--detach" ||
-            !WorkspaceGuard.IsEqualOrInside(arguments[3],Path.Combine(_paths.SandboxDir,"ramca-candidates")) ||
-            arguments[4].Length is not (40 or 64) || !arguments[4].All(char.IsAsciiHexDigit)))
-            throw new WorkspaceViolationException("Invalid server-managed worktree command.");
+        if (managedWorktree)
+        {
+            bool IsManagedRoot(string path)
+            {
+                var full=WorkspaceGuard.NormalizeRoot(path);
+                var parent=WorkspaceGuard.NormalizeRoot(Path.Combine(_paths.SandboxDir,"ramca-candidates"));
+                var comparison=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
+                var id=Path.GetFileName(full);
+                return string.Equals(Path.GetDirectoryName(full),parent,comparison)&&
+                    id.Length==42&&id.StartsWith("candidate_",StringComparison.Ordinal)&&id.AsSpan(10).ToString().All(char.IsAsciiHexDigit);
+            }
+            var add=arguments.Count==5&&arguments[0]=="worktree"&&arguments[1]=="add"&&arguments[2]=="--detach"&&
+                IsManagedRoot(arguments[3])&&arguments[4].Length is 40 or 64&&arguments[4].All(char.IsAsciiHexDigit);
+            var remove=arguments.Count==3&&arguments[0]=="worktree"&&arguments[1]=="remove"&&IsManagedRoot(arguments[2]);
+            if(!baseName.Equals("git",StringComparison.OrdinalIgnoreCase)||!(add||remove))
+                throw new WorkspaceViolationException("Invalid server-managed worktree command.");
+        }
         if (!_config.Autonomy.AllowGitBranchChanges && !managedWorktree)
         {
             var gitCommand = baseName.Equals("git", StringComparison.OrdinalIgnoreCase)

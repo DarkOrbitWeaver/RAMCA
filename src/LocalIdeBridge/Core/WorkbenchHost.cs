@@ -151,7 +151,11 @@ public sealed class WorkbenchHost : IAsyncDisposable
                 Handler: (args, _, ct) => WorkspaceApprovals.RequestAsync(args.RequireString("path"), args.OptionalString("alias"), ct)
             ), advertise: false);
 
-            Candidates = new AgentCandidates(Paths,Config,Guard,Runner,WorkspaceApprovals,Credentials,()=>Registry.IsPaused);
+            Candidates = new AgentCandidates(Paths,Config,Guard,Runner,WorkspaceApprovals,Credentials,Board,()=>Registry.IsPaused);
+            Registry.Register(new ToolDefinition("agent_role","collaboration",
+                "Director assigns worker, reviewer or QA role to another member. Local owner appoints Directors.",false,true,"Changes durable role, withdraws prior review decisions.",
+                [new("targetAgentId","string","Member ID.",Required:true),new("role","string","worker, reviewer or qa.",Required:true)],
+                (args,ctx,ct)=>Task.FromResult(UniversalAgentAccess.Current?.ChangeRole(args.RequireString("targetAgentId"),args.RequireString("role"))??ToolResult.Fail("authorization_required","Named agent required."))));
             Registry.Register(new ToolDefinition("agent_resume","collaboration",
                 "Retrieve a compact durable continuation snapshot: unread events, owned tasks, recent edits and jobs.",true,true,"None.",[],
                 (args,ctx,ct)=>Task.FromResult(UniversalAgentAccess.Current?.Resume(Database,Candidates)??ToolResult.Fail("authorization_required","Named agent required."))));
@@ -168,7 +172,7 @@ public sealed class WorkbenchHost : IAsyncDisposable
                 Parameters:[new("roomId","string","Board room ID.",Required:true),new("agentId","string","Your durable agent ID.",Required:true),
                     new("credential","string","Private board credential.",Required:true),new("tool","string","Tool name.",Required:true),
                     new("arguments","object","Tool arguments."),new("candidateId","string","Optional owned candidate."),
-                    new("operationId","string","Optional stable logical operation ID for replay-safe execution.")],
+                    new("operationId","string","Optional stable logical operation ID for replay-safe execution."),new("notify","boolean","Include compact pending board notice.",Default:true)],
                 Handler:async(args,ctx,ct)=>
                 {
                     if(UniversalAgentAccess.Current is not null)
@@ -182,8 +186,14 @@ public sealed class WorkbenchHost : IAsyncDisposable
                         return ToolResult.Fail("invalid_arguments","arguments must be a JSON object.");
                     using var identity=access.Enter();
                     using var candidate=args.OptionalString("candidateId") is { } id?Candidates.EnterOwned(id,access):null;
-                    return await Registry.InvokeClientAsync(tool.Name,args["arguments"] as System.Text.Json.Nodes.JsonObject,
+                    var result=await Registry.InvokeClientAsync(tool.Name,args["arguments"] as System.Text.Json.Nodes.JsonObject,
                         access.ExecutionWorkspace,args.OptionalString("operationId"),ct);
+                    if(args.OptionalBool("notify",true)&&tool.Name is not ("agent_resume" or "board_sync" or "board_ack" or "board_wait"))
+                    {
+                        try{if(access.Notification() is {} notice)result=result with{Notification=notice};}
+                        catch(Exception){/* Never hide a completed operation. */}
+                    }
+                    return result;
                 }
             ));
             Universal = new UniversalAgentGateway(Paths, Config, Guard, Database, Registry, ProcessSupervisor, Candidates);

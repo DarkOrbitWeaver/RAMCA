@@ -40,6 +40,10 @@ dotnet run --project src/LocalIdeBridge -c Release --no-build -- benchmark --qui
 
 Keep standard MCP discovery and compatible result mode until the active client has been tested. Refresh its catalog after updating RAMCA; see [Agent Quickstart](docs/AGENT_QUICKSTART.md).
 
+## Native RAMCA desktop
+
+The Windows Forms release candidate includes the workspace, chat, team, tasks, changes, candidates, activity and settings screens over the same real host. It supports named-agent collaboration, task-scoped permissions, independent exact-commit reviews, owner-approved integration, selective undo and safe candidate archival. Build and run using [Desktop instructions](docs/DESKTOP.md). See [release qualification](docs/RELEASE_QUALIFICATION.md) for measured verification and explicit limitations. The existing terminal and protocol clients remain supported.
+
 ## System Requirements
 
 - **Target OS:** Windows 11 x64 (self-contained `LocalIdeBridge.exe` requires no separate .NET runtime installation to run the host itself).

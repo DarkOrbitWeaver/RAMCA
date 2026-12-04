@@ -89,7 +89,7 @@ internal sealed partial class MainWindow
         return Page("Team","Durable identities and actual last activity; model labels are not proof of identity.",
             SplitView(teamList,teamDetails),
             Theme.Button("Message",()=>{if(teamList.Current is {} a){Navigate("Chat");primaryChat.SelectAgent(a.Id);}},"chat"),
-            resumeButton,Theme.Button("Permissions",async()=>await EditAgentPolicy(),"settings"),Theme.Button("Appoint Director",async()=>await AppointDirector(),"team"),Theme.Button("Revoke",async()=>await RevokeAgent(),"close"),Theme.Button("Invite agent",OpenConnections,"plus",true));
+            resumeButton,Theme.Button("Permissions",async()=>await EditAgentPolicy(),"settings"),Theme.Button("Role",async()=>await ChangeRole(),"team"),Theme.Button("Appoint Director",async()=>await AppointDirector(),"team"),Theme.Button("Revoke",async()=>await RevokeAgent(),"close"),Theme.Button("Invite agent",OpenConnections,"plus",true));
     }
     private void ShowAgent()
     {
@@ -103,6 +103,18 @@ internal sealed partial class MainWindow
             +string.Join("\n",snapshot.Tasks.Where(t=>t.OwnerId==a.Id).Select(t=>t.Status+" · "+t.Title))
             +"\n\nAuthority\n"+(a.Role=="coordinator"?"Coordinates tasks and can propose candidate integrations. Owner approval is required.":"Works within authenticated project capabilities.")
             +"\n\nOwner and Director capability restrictions are enforced on named calls. Inspect Permissions to view and change the owner layer.\nA registered identity is not proof that its AI chat is currently active.";
+    }
+    private async Task ChangeRole()
+    {
+        if(teamList?.Current is not {} a||snapshot.Room is not {} room)return;
+        if(a.Role=="coordinator"){SetStatus("Appoint a replacement Director first.",true);return;}
+        var role=Dialogs.Ask(this,"Role preset","worker, reviewer or qa",a.Role,16);
+        if(role is null)return;
+        await RunAction(async()=>{
+            using var gate=await Host.Guard.AcquireWriteLockAsync(room.Workspace,lifetime.Token);
+            await Task.Run(()=>Host.Board.ChangeMemberRole(room,a.Id,role.Trim().ToLowerInvariant()));
+            SetStatus("Role changed. Previous review decisions withdrawn.");
+        });
     }
     private async Task EditAgentPolicy()
     {
@@ -154,6 +166,7 @@ internal sealed partial class MainWindow
         using var dlg=new TaskManageDialog(task,snapshot.Agents);
         if(dlg.ShowDialog(this)!=DialogResult.OK)return;
         await RunAction(async()=>{
+            using var gate=await Host.Guard.AcquireWriteLockAsync(room.Workspace,lifetime.Token);
             await Task.Run(()=>Host.Board.ChangeSupervisorTask(room,task.Id,dlg.Action,task.Revision,
                 dlg.Evidence,dlg.Assignee,dlg.Lease,dlg.Action=="revise"?dlg.TaskTitle:null,dlg.Action=="revise"?dlg.TaskDetails:null));
             SetStatus("Task revision saved. Participants receive the board event.");
@@ -219,7 +232,7 @@ internal sealed partial class MainWindow
     private Task<bool> InspectEdit()=>RunAction(async()=>{
         var e=editList?.Current??throw new InvalidOperationException("Select an edit.");
         if(!Same(e.Workspace,RequireWorkspace()))throw new InvalidOperationException("Use the candidate owner to inspect private work.");
-        var result=await Invoke(e.Workspace,"inspect_diff",new JsonObject{["editId"]=e.EditId});
+        var result=await Invoke(e.Workspace,"inspect_diff",new JsonObject{["editId"]=e.EditId,["maxChars"]=24000});
         var d=Data(result);if(editList.Current?.EditId==e.EditId)editDiff!.ShowDiff(d?["diff"]?.ToString()??result.Summary,e.RelativePath+" · before vs current (not an exact undo preview)");
     });
     private async Task UndoEdit()
@@ -263,7 +276,7 @@ internal sealed partial class MainWindow
         };
         candidateReviewButton=Theme.Button("Review submitted diff",async()=>await ReviewCandidate(),"changes",true);
         return Page("Candidates","Independent worktrees · exact submitted revisions · local approval.",SplitView(candidateList,candidateDiff,470),
-            Theme.Button("Ask coordinator",async()=>await AskCoordinator(),"chat"),Theme.Button("Integrate",async()=>await IntegrateCandidate(),"branch"),candidateReviewButton);
+            Theme.Button("Ask coordinator",async()=>await AskCoordinator(),"chat"),Theme.Button("Integrate",async()=>await IntegrateCandidate(),"branch"),Theme.Button("Archive",async()=>await ArchiveCandidate(),"folder"),Theme.Button("Reviews",async()=>await ShowReviews(),"tasks"),candidateReviewButton);
     }
     private Task<bool> ReviewCandidate()=>RunAction(async()=>{
         var c=candidateList?.Current??throw new InvalidOperationException("Select a candidate.");
@@ -278,6 +291,48 @@ internal sealed partial class MainWindow
         await RunAction(async()=>{
             var result=await Host.Candidates.IntegrateForSupervisorAsync(c.Workspace,c.Id,lifetime.Token);
             if(!result.Success)throw new InvalidOperationException(result.ErrorCode+": "+result.Summary);
+            SetStatus(result.Summary);
+        });
+    }
+    private async Task ShowReviews()
+    {
+        var c=candidateList?.Current;
+        if(snapshot.Room is not {} room)return;
+        await RunAction(async()=>{
+            var policy=await Task.Run(()=>Host.Board.GetReviewPolicy(room.Workspace));
+            using var dialog=Dialogs.Window("Candidate reviews",new Size(690,590));
+            dialog.Shown+=(_,_)=>NativeAppearance.Apply(dialog);
+            var rows=Theme.Rows(40,38,38,38,-1,44);rows.Padding=new Padding(16);dialog.Controls.Add(rows);
+            rows.Controls.Add(Theme.Label("Review gate · owner approval always required",false,Theme.Bold),0,0);
+            var number=new NumericUpDown{Minimum=0,Maximum=2,Value=policy.IndependentApprovals,BackColor=Theme.Raised,ForeColor=Theme.Text,Width=60};
+            var line=Theme.Flow();line.Controls.Add(Theme.Label("Independent approvals",true));line.Controls.Add(number);rows.Controls.Add(line,0,1);
+            var qa=new CheckBox{Text="Require independent QA",Checked=policy.RequireQa,AutoSize=true,ForeColor=Theme.Text};
+            var lead=new CheckBox{Text="Require independent Director",Checked=policy.RequireDirector,AutoSize=true,ForeColor=Theme.Text};
+            rows.Controls.Add(qa,0,2);rows.Controls.Add(lead,0,3);
+            var info=Theme.Reader(true);
+            if(c?.SubmittedCommit is {} commit)
+            {
+                var decisions=await Task.Run(()=>Host.Board.ListCandidateReviews(c.Workspace,c.Id,commit));
+                var blocker=await Task.Run(()=>Host.Board.ReviewBlocker(c.Workspace,c.Id,commit,c.AgentId));
+                info.Text=c.Title+"\n"+commit+"\n"+(blocker??"Review gate satisfied; local approval still required.")+"\n\n"+
+                    string.Join("\n\n",decisions.Select(d=>d.ReviewerName+" · "+d.Role+" · "+d.Decision+"\n"+d.Evidence));
+            }else info.Text="Select a submitted candidate to see its exact-commit decisions. Changes here apply to this project.";
+            rows.Controls.Add(info,0,4);
+            var buttons=Theme.Flow();buttons.Controls.Add(Theme.Button("Close",()=>dialog.DialogResult=DialogResult.Cancel));
+            buttons.Controls.Add(Theme.Button("Save gate",()=>dialog.DialogResult=DialogResult.OK,"check",true));rows.Controls.Add(buttons,0,5);
+            if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+            using var gate=await Host.Guard.AcquireWriteLockAsync(room.Workspace,lifetime.Token);
+            await Task.Run(()=>Host.Board.SetReviewPolicy(room,policy.Revision,(int)number.Value,qa.Checked,lead.Checked));
+            SetStatus("Review policy saved. Exact-commit approval is still mandatory.");
+        });
+    }
+    private async Task ArchiveCandidate()
+    {
+        var c=candidateList?.Current;if(c is null)return;
+        if(!Dialogs.Confirm(this,"Archive candidate",c.Title+"\n\nRemove the checkout only if clean and the exact submitted commit is preserved in main. Proposal history stays available. No force deletion.","Archive verified checkout"))return;
+        await RunAction(async()=>{
+            var result=await Host.Candidates.ArchiveForSupervisorAsync(c.Workspace,c.Id,lifetime.Token);
+            if(!result.Success)throw new InvalidOperationException(result.Summary);
             SetStatus(result.Summary);
         });
     }
@@ -343,9 +398,31 @@ internal sealed partial class MainWindow
     {
         settingsDetails=Theme.Reader(true);
         return Page("Settings","Owner configuration and actual capabilities. No hidden account or telemetry.",Theme.Wrap(settingsDetails),
-            Theme.Button("Edit autonomy",async()=>await EditAutonomy(),"settings"),Theme.Button("Copy config path",()=>Clipboard.SetText(paths.ConfigFile),"copy"),
+            Theme.Button("Appearance",async()=>await EditAppearance(),"settings"),Theme.Button("Edit autonomy",async()=>await EditAutonomy(),"settings"),Theme.Button("Copy config path",()=>Clipboard.SetText(paths.ConfigFile),"copy"),
             Theme.Button("Copy tool catalog",CopyCatalog,"copy"),
             Theme.Button("Connections",OpenConnections,"connect",true));
+    }
+    private async Task EditAppearance()
+    {
+        using var dialog=new Form{Text="Appearance",Size=new Size(485,300),StartPosition=FormStartPosition.CenterParent,
+            BackColor=Theme.Base,ForeColor=Theme.Text,Font=Theme.Body,ShowInTaskbar=false,MinimizeBox=false,MaximizeBox=false};
+        dialog.Shown+=(_,_)=>NativeAppearance.Apply(dialog);
+        var panel=Theme.Rows(54,38,-1,42);panel.Padding=new Padding(16);dialog.Controls.Add(panel);
+        panel.Controls.Add(Theme.Label("Theme preset",false,Theme.Heading),0,0);
+        var choice=Theme.Combo();choice.Dock=DockStyle.Fill;
+        var names=new[]{"Graphite Blue","Deep Violet","Slate Mono","Light"};
+        var ids=new[]{"graphite","violet","mono","light"};
+        choice.Items.AddRange(names);choice.SelectedIndex=Math.Max(0,Array.IndexOf(ids,Host.Config.DesktopTheme));
+        panel.Controls.Add(choice,0,1);
+        var note=Theme.Label("Theme is applied on the next launch. RAMCA will not restart while agents are working.",true);
+        note.MaximumSize=new Size(410,0);panel.Controls.Add(note,0,2);
+        var buttons=Theme.Flow();buttons.Controls.Add(Theme.Button("Cancel",()=>dialog.DialogResult=DialogResult.Cancel));
+        buttons.Controls.Add(Theme.Button("Save preset",()=>dialog.DialogResult=DialogResult.OK,"check",true));panel.Controls.Add(buttons,0,3);
+        if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+        await RunAction(async()=>{
+            await Task.Run(()=>Host.Config.SaveSupervisorDesktopTheme(paths,ids[choice.SelectedIndex]));
+            SetStatus("Appearance saved for next launch.");
+        });
     }
     private async Task EditAutonomy()
     {
@@ -379,7 +456,7 @@ internal sealed partial class MainWindow
                 if(settingsDetails is not null)
                 {
                     var c=Host.Config;
-                    settingsDetails.Text=$"PORTABLE HOST\n{paths.RootDir}\n{Host.BoundLocalUrl}\n\nPOLICY (current host defaults)\nFile writes: {c.Autonomy.AllowFileWrites}\nDeletes: {c.Autonomy.AllowFileDeletes}\nCommands: {c.Autonomy.AllowCommands}\nShell: {c.Autonomy.AllowShellScripts}\nGit commits: {c.Autonomy.AllowGitCommits}\nGit push: {c.Autonomy.GitPushPolicy}\nBranch changes: {c.Autonomy.AllowGitBranchChanges}\n\nRESOURCES\nMax concurrent jobs: {c.Resources.MaxConcurrentJobs}\nParallel reads: {c.Resources.MaxParallelReadSteps}\nLog retention: {c.Retention.MaxLogAgeDays} days\nMax single log bytes: {c.Retention.MaxSingleLogBytes}\n\nTRANSPORT\nRegistered tools: {Host.Registry.All.Count}\nUniversal sessions: {Host.Universal.ActiveSessionCount}\nPrivate tunnel running: {Host.Tunnel.IsRunning}\n\nEdit autonomy here; listener and scheduler sizing settings require a restart and remain editable in config.json while stopped. Named collaboration has additional enforced restrictions; arbitrary shell commands and direct shared Git mutations are denied.\nDirector restrictions and owner ceilings are available in Team.";
+                    settingsDetails.Text=$"PORTABLE HOST\n{paths.RootDir}\n{Host.BoundLocalUrl}\n\nPOLICY (current host defaults)\nFile writes: {c.Autonomy.AllowFileWrites}\nDeletes: {c.Autonomy.AllowFileDeletes}\nCommands: {c.Autonomy.AllowCommands}\nShell: {c.Autonomy.AllowShellScripts}\nGit commits: {c.Autonomy.AllowGitCommits}\nGit push: {c.Autonomy.GitPushPolicy}\nBranch changes: {c.Autonomy.AllowGitBranchChanges}\n\nAPPEARANCE\nActive preset: {Theme.Preset}\nSaved preset: {c.DesktopTheme}\n\nRESOURCES\nMax concurrent jobs: {c.Resources.MaxConcurrentJobs}\nParallel reads: {c.Resources.MaxParallelReadSteps}\nLog retention: {c.Retention.MaxLogAgeDays} days\nMax single log bytes: {c.Retention.MaxSingleLogBytes}\n\nTRANSPORT\nRegistered tools: {Host.Registry.All.Count}\nUniversal sessions: {Host.Universal.ActiveSessionCount}\nPrivate tunnel running: {Host.Tunnel.IsRunning}\n\nEdit autonomy here; listener and scheduler sizing settings require a restart and remain editable in config.json while stopped. Named collaboration has additional enforced restrictions; arbitrary shell commands and direct shared Git mutations are denied.\nDirector restrictions and owner ceilings are available in Team.";
                 }break;
         }
     }
@@ -416,33 +493,93 @@ internal sealed partial class MainWindow
 internal sealed class DiffPane:UserControl
 {
     private readonly RichTextBox unified=Theme.Reader(true),before=Theme.Reader(true),after=Theme.Reader(true);
-    private readonly Label title=Theme.Label("",true,Theme.Small);
+    private readonly Label title=Theme.Label("",true,Theme.Small),position=Theme.Label("",true,Theme.Small);
     private readonly SplitContainer split=Theme.Split(first:300);
     private readonly Panel canvas=Theme.Surface();
-    private string diff="";
+    private readonly Button previous,next,more,back;
+    private readonly List<string[]> hunks=[];
+    private string diff="",heading="";
+    private int hunk,page;
+    private const int PageLines=250;
+    private bool sideBySide;
     internal DiffPane(string initial)
     {
         Dock=DockStyle.Fill;BackColor=Theme.Panel;
-        var rows=Theme.Rows(38,-1);var toolbar=Theme.Flow();
+        var rows=Theme.Rows(36,34,-1);var toolbar=Theme.Flow();
         toolbar.Controls.Add(Theme.Button("Unified",()=>Mode(false),"changes"));toolbar.Controls.Add(Theme.Button("Split",()=>Mode(true),"split"));
-        toolbar.Controls.Add(Theme.Button("Copy",()=>{if(diff.Length>0)Clipboard.SetText(diff);},"copy"));toolbar.Controls.Add(title);
-        rows.Controls.Add(toolbar,0,0);rows.Controls.Add(canvas,0,1);Controls.Add(rows);
+        toolbar.Controls.Add(Theme.Button("Copy",()=>{if(diff.Length>0)Clipboard.SetText(diff);},"copy"));
+        previous=Theme.Button("Previous hunk",()=>MoveHunk(-1),"");next=Theme.Button("Next hunk",()=>MoveHunk(1),"");
+        toolbar.Controls.Add(previous);toolbar.Controls.Add(next);
+        var scroller=Theme.Surface(Theme.Base);scroller.AutoScroll=true;toolbar.Dock=DockStyle.Top;scroller.Controls.Add(toolbar);
+        rows.Controls.Add(scroller,0,0);
+        var info=Theme.Flow();back=Theme.Button("Earlier lines",()=>{page--;Render();});
+        more=Theme.Button("More lines",()=>{page++;Render();});info.Controls.Add(back);info.Controls.Add(more);info.Controls.Add(position);info.Controls.Add(title);
+        rows.Controls.Add(info,0,1);rows.Controls.Add(canvas,0,2);Controls.Add(rows);
         split.Panel1.Controls.Add(before);split.Panel2.Controls.Add(after);canvas.Controls.Add(split);canvas.Controls.Add(unified);Mode(false);Clear(initial);
     }
-    internal void Clear(string message){diff="";title.Text="";unified.Text=message;before.Clear();after.Clear();Mode(false);}
-    internal void ShowDiff(string text,string heading)
+    internal void Clear(string message)
     {
-        bool truncated=text.Length>100000;diff=truncated?text[..100000]:text;
-        title.Text=truncated?"Display limited to 100,000 characters":heading;
-        Theme.WriteDiff(unified,diff);
-        var l=new List<string>();var r=new List<string>();
-        foreach(var line in diff.Split('\n'))
-        {
-            if(line.StartsWith("-")&&!line.StartsWith("---")){l.Add(line);r.Add("");}
-            else if(line.StartsWith("+")&&!line.StartsWith("+++")){l.Add("");r.Add(line);}
-            else{l.Add(line);r.Add(line);}
-        }
-        Theme.WriteDiff(before,string.Join("\n",l));Theme.WriteDiff(after,string.Join("\n",r));
+        diff="";heading="";title.Text="";position.Text="";hunks.Clear();hunk=page=0;
+        unified.Text=message;before.Text=message;after.Clear();UpdateButtons();
     }
-    private void Mode(bool side){split.Visible=side;unified.Visible=!side;if(side)split.BringToFront();else unified.BringToFront();}
+    internal void ShowDiff(string text,string label)
+    {
+        // Backend returns at most 512 KiB for candidate review. Keep a single
+        // bounded raw diff and render only the current hunk/page.
+        diff=text.Length>524288?text[..524288]+"\n[display limit reached]":text;
+        heading=label;hunks.Clear();hunk=page=0;
+        var lines=diff.Split('\n').Select(l=>l.TrimEnd('\r')).ToArray();
+        var starts=Enumerable.Range(0,lines.Length).Where(i=>lines[i].StartsWith("@@ ",StringComparison.Ordinal)).ToArray();
+        if(starts.Length==0)hunks.Add(lines);
+        else
+        {
+            string[] metadata=[];
+            for(int i=0;i<starts.Length;i++)
+            {
+                var start=starts[i];var end=i+1<starts.Length?starts[i+1]:lines.Length;
+                var headerEnd=end;
+                // A new file's metadata belongs with its following hunk.
+                for(int j=start+1;j<end;j++)if(lines[j].StartsWith("diff --git ",StringComparison.Ordinal)){headerEnd=j;break;}
+                if(i==0)metadata=lines[..start];
+                hunks.Add(metadata.Concat(lines[start..headerEnd]).ToArray());
+                metadata=lines[headerEnd..end];
+            }
+        }
+        Render();
+    }
+    private void MoveHunk(int delta){hunk=Math.Clamp(hunk+delta,0,Math.Max(0,hunks.Count-1));page=0;Render();}
+    private void UpdateButtons()
+    {
+        previous.Enabled=hunk>0;next.Enabled=hunk+1<hunks.Count;
+        back.Enabled=page>0;more.Enabled=hunks.Count>0&&(page+1)*PageLines<hunks[hunk].Length;
+    }
+    private void Render()
+    {
+        if(hunks.Count==0){UpdateButtons();return;}
+        var lines=hunks[hunk];var start=page*PageLines;var end=Math.Min(start+PageLines,lines.Length);
+        title.Text=heading.Length>80?heading[..80]+"…":heading;
+        position.Text=$"Hunk {hunk+1}/{hunks.Count} · lines {start+1}–{end}/{lines.Length}";
+        Theme.WriteDiff(unified,string.Join("\n",lines[start..end]));
+        var l=new List<string>();var r=new List<string>();
+        int oldLine=0,newLine=0;
+        for(int i=0;i<end;i++)
+        {
+            var line=lines[i];
+            if(line.StartsWith("@@ ",StringComparison.Ordinal))
+            {
+                var m=System.Text.RegularExpressions.Regex.Match(line,@"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@");
+                if(m.Success){oldLine=int.Parse(m.Groups[1].Value);newLine=int.Parse(m.Groups[2].Value);}
+                if(i>=start){l.Add(line);r.Add(line);}continue;
+            }
+            bool del=line.StartsWith("-")&&!line.StartsWith("---");
+            bool add=line.StartsWith("+")&&!line.StartsWith("+++");
+            bool context=line.StartsWith(" ");
+            if(del){if(i>=start){l.Add($"- {oldLine,5}  {line[1..]}");r.Add("");}oldLine++;}
+            else if(add){if(i>=start){l.Add("");r.Add($"+ {newLine,5}  {line[1..]}");}newLine++;}
+            else if(context){if(i>=start){l.Add($"  {oldLine,5}  {line[1..]}");r.Add($"  {newLine,5}  {line[1..]}");}oldLine++;newLine++;}
+            else if(i>=start){l.Add(line);r.Add(line);}
+        }
+        Theme.WriteDiff(before,string.Join("\n",l));Theme.WriteDiff(after,string.Join("\n",r));UpdateButtons();
+    }
+    private void Mode(bool side){sideBySide=side;split.Visible=sideBySide;unified.Visible=!sideBySide;if(sideBySide)split.BringToFront();else unified.BringToFront();}
 }

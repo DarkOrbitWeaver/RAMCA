@@ -33,70 +33,59 @@ public static partial class EditingTools
         Convert.ToHexStringLower(SHA256.HashData(EncodeText(
             JoinLinesPreservingStyle(file.Lines,file.NewLine,file.EndsWithNewLine),file.Encoding))) == file.Sha256;
 
-    private readonly record struct ChangeSpan(int Start,int End,int ReplacementCount)
-    {
-        public bool Empty => Start == End && ReplacementCount == 0;
-    }
-
-    private static ChangeSpan ChangedSpan(IReadOnlyList<string> baseline,IReadOnlyList<string> variant)
-    {
-        int start=0;
-        while(start<baseline.Count && start<variant.Count &&
-            string.Equals(baseline[start],variant[start],StringComparison.Ordinal)) start++;
-        int end=baseline.Count, variantEnd=variant.Count;
-        while(end>start && variantEnd>start &&
-            string.Equals(baseline[end-1],variant[variantEnd-1],StringComparison.Ordinal))
-        { end--;variantEnd--; }
-        return new(start,end,variantEnd-start);
-    }
-
-    // Deliberately conservative: two contiguous change regions separated by a
-    // unique unchanged anchor. Repeated/ambiguous anchors, overlap and changed
-    // encoding/newline conventions require a new read and explicit resolution.
-    // This is linear in file size and never inserts conflict markers.
+    // Partition all three versions at globally unique, unchanged, ordered lines.
+    // Each gap may be edited by exactly one side. Multiple independent hunks
+    // therefore merge without guessing at repeated anchors or overlapping work.
+    // The same algorithm applies an inverse against later edits. O(n) time and
+    // bounded by the existing editable-file limit; never writes conflict markers.
     private static bool TryMergeSharedText(LoadedTextFile baseline, LoadedTextFile latest,
         IReadOnlyList<string> proposal, out List<string>? merged)
     {
         merged=null;
-        if (!SameTextStyle(baseline,latest) || !RoundTrips(baseline) || !RoundTrips(latest)) return false;
-        var existing=ChangedSpan(baseline.Lines,latest.Lines);
-        var incoming=ChangedSpan(baseline.Lines,proposal);
-        if (incoming.Empty) return false; // Never attribute a no-op to this agent.
-        if (existing.Empty) { merged=proposal.ToList();return true; }
+        if(!SameTextStyle(baseline,latest)||!RoundTrips(baseline)||!RoundTrips(latest))return false;
+        if(baseline.Lines.SequenceEqual(proposal))return false;
+        if(baseline.Lines.SequenceEqual(latest.Lines)){merged=proposal.ToList();return true;}
 
-        var existingFirst=existing.End<incoming.Start;
-        if (!existingFirst && incoming.End>=existing.Start) return false;
-
-        var earlier=existingFirst?existing:incoming;
-        var later=existingFirst?incoming:existing;
-        // At least one line in the unchanged gap must unambiguously identify
-        // the boundary in all three versions; duplicate lines alone are unsafe.
-        var anchors=new HashSet<string>(baseline.Lines[earlier.End..later.Start],StringComparer.Ordinal);
-        if (anchors.Count==0) return false;
-        void RemoveRepeated(IReadOnlyList<string> lines)
+        static Dictionary<string,int> Positions(IReadOnlyList<string> lines)
         {
-            var seen=new HashSet<string>(StringComparer.Ordinal);
-            foreach(var line in lines)
-                if(anchors.Contains(line) && !seen.Add(line)) anchors.Remove(line);
-            anchors.IntersectWith(seen);
+            var result=new Dictionary<string,int>(StringComparer.Ordinal);
+            for(int i=0;i<lines.Count;i++)
+                if(!result.TryAdd(lines[i],i))result[lines[i]]=-1;
+            return result;
         }
-        RemoveRepeated(baseline.Lines);
-        RemoveRepeated(latest.Lines);
-        RemoveRepeated(proposal);
-        if(anchors.Count==0) return false;
-
+        if(baseline.Lines.Length>150000||latest.Lines.Length>150000||proposal.Count>150000)
+            return false; // re-read and perform an explicit fresh edit instead
+        var a=Positions(baseline.Lines);
+        var b=Positions(latest.Lines);
+        var c=Positions(proposal);
         var result=new List<string>(Math.Max(latest.Lines.Length,proposal.Count));
-        int cursor=0;
-        void Append(ChangeSpan span,IReadOnlyList<string> variant)
+        int startA=0,startB=0,startC=0;
+        static bool EqualGap(IReadOnlyList<string> left,int start,int end,IReadOnlyList<string> right,int rstart,int rend)
         {
-            while(cursor<span.Start) result.Add(baseline.Lines[cursor++]);
-            for(int i=0;i<span.ReplacementCount;i++) result.Add(variant[span.Start+i]);
-            cursor=span.End;
+            if(end-start!=rend-rstart)return false;
+            for(int i=0;i<end-start;i++)if(!string.Equals(left[start+i],right[rstart+i],StringComparison.Ordinal))return false;
+            return true;
         }
-        if(existingFirst) { Append(existing,latest.Lines);Append(incoming,proposal); }
-        else { Append(incoming,proposal);Append(existing,latest.Lines); }
-        while(cursor<baseline.Lines.Length) result.Add(baseline.Lines[cursor++]);
-        merged=result;
-        return true;
+        bool AppendGap(int endA,int endB,int endC)
+        {
+            bool changedB=!EqualGap(baseline.Lines,startA,endA,latest.Lines,startB,endB);
+            bool changedC=!EqualGap(baseline.Lines,startA,endA,proposal,startC,endC);
+            if(changedB&&changedC)return false;
+            var chosen=changedC?proposal:latest.Lines;
+            int from=changedC?startC:startB,to=changedC?endC:endB;
+            for(int j=from;j<to;j++)result.Add(chosen[j]);
+            return true;
+        }
+        for(int i=0;i<baseline.Lines.Length;i++)
+        {
+            var line=baseline.Lines[i];
+            if(a[line]!=i||!b.TryGetValue(line,out int bi)||bi<0||!c.TryGetValue(line,out int ci)||ci<0)continue;
+            // Reordered common anchors are ambiguous; do not silently relocate edits.
+            if(bi<startB||ci<startC||!AppendGap(i,bi,ci))return false;
+            result.Add(line);
+            startA=i+1;startB=bi+1;startC=ci+1;
+        }
+        if(!AppendGap(baseline.Lines.Length,latest.Lines.Length,proposal.Count))return false;
+        merged=result;return true;
     }
 }

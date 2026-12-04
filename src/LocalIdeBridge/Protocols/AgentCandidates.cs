@@ -14,7 +14,7 @@ public sealed record AgentCandidate(string Id,string AgentId,string Username,str
 /// ordinary trusted-workspace list. Metadata and work survive disconnects;
 /// there is no automatic deletion of unique work.</summary>
 public sealed class AgentCandidates(PortablePaths paths,AppConfig config,WorkspaceGuard guard,
-    ProcessRunner runner,WorkspaceApprovals approvals,CredentialStore credentials,Func<bool>? isPaused=null)
+    ProcessRunner runner,WorkspaceApprovals approvals,CredentialStore credentials,AgentBoardStore board,Func<bool>? isPaused=null)
 {
     private sealed record Route(AgentCandidates? Store,AgentCandidate Record,string Root,bool Recovery);
     private static readonly AsyncLocal<Route?> Ambient=new();
@@ -28,6 +28,7 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
     private string Metadata(string id)=>Path.Combine(MetadataDir,id+".json");
 
     public static string? CurrentRoot=>Ambient.Value?.Root;
+    internal static string? CurrentProject=>Ambient.Value?.Record.Workspace;
     public static string? CurrentId=>Ambient.Value?.Record.Id;
     internal static bool IsRecoveryRoot(string root)=>Ambient.Value is {Recovery:true} r && Same(r.Root,root);
     private static bool Same(string a,string b)=>string.Equals(WorkspaceGuard.NormalizeRoot(a),WorkspaceGuard.NormalizeRoot(b),
@@ -141,7 +142,7 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
         if(current.State!="open" && !tool.IsReadOnly && tool.Name is not ("job_status" or "job_events" or
             "job_result_slice" or "operation_status" or "read_log" or "job_cancel" or "execute_once"))
             return ToolResult.Fail("candidate_frozen","Submitted candidates are immutable. Make a new candidate for further changes.");
-        if(tool.Category=="board" || tool.Name is "agent_join" or "candidate_create" or "candidate_list" or "candidate_review" or "candidate_integrate" or "candidate_reconcile" or "agent_policy" or "agent_resume")
+        if(tool.Category=="board" || tool.Name is "agent_join" or "candidate_create" or "candidate_list" or "candidate_review" or "candidate_integrate" or "candidate_reconcile" or "agent_policy" or "agent_resume" or "agent_role" or "candidate_decide" or "candidate_reviews")
             return ToolResult.Fail("project_scope_required","Omit X-RAMCA-Candidate for project board and integration calls.");
         if(tool.Name=="candidate_submit" && current.State!="open")
             return ToolResult.Fail("candidate_frozen","This proposal has already been submitted.");
@@ -246,8 +247,8 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
                 var record=new AgentCandidate(id,agent.AgentId!,agent.Username!,project,title,head,"creating",null,null,DateTimeOffset.UtcNow,DateTimeOffset.UtcNow);
                 lock(_gate)
                 {
-                    if(All().Length>=MaxCandidates)
-                        return ToolResult.Fail("candidate_capacity","16 managed candidates already exist. Ask the owner to archive preserved work.");
+                    if(All().Count(c=>c.State!="archived")>=MaxCandidates)
+                        return ToolResult.Fail("candidate_capacity","16 active managed candidates already exist. The owner may archive clean integrated proposals.");
                     Save(record); // reserve capacity durably before invoking Git
                 }
                 var created=await Git(project,["worktree","add","--detach",root,head],ct,4096,true);
@@ -305,6 +306,23 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
                 record=record with{State="submitted",SubmittedCommit=head,Evidence=evidence,UpdatedUtc=DateTimeOffset.UtcNow};
                 Save(record);
                 return ToolResult.Ok("Candidate submitted; immutable commit awaits review.",record);
+            });
+
+        yield return new("candidate_reviews","collaboration","Read exact-commit review decisions and the effective project review gate.",true,true,"None.",
+            [new("candidateId","string","Candidate ID.",Required:true)],
+            (args,_,_)=>{
+                RequireProjectScope();var a=Agent();var c=ForProject(args.RequireString("candidateId"),a);
+                return Task.FromResult(ToolResult.Ok("Candidate review status.",new{
+                    policy=board.GetReviewPolicy(c.Workspace),commit=c.SubmittedCommit,
+                    reviews=c.SubmittedCommit is null?Array.Empty<CandidateReviewDecision>():board.ListCandidateReviews(c.Workspace,c.Id,c.SubmittedCommit),
+                    blocker=c.SubmittedCommit is null?"Not submitted":board.ReviewBlocker(c.Workspace,c.Id,c.SubmittedCommit,c.AgentId)}));
+            });
+        yield return new("candidate_decide","collaboration","Record an independent Director, Reviewer or QA decision on an exact submitted commit. Cannot review your own proposal.",false,true,"Records a durable review decision.",
+            [new("candidateId","string","Candidate ID.",Required:true),new("commit","string","Exact submitted commit SHA.",Required:true),
+                new("decision","string","approve, request_changes or withdrawn.",Required:true),new("evidence","string","Specific review/test evidence.",Required:true)],
+            (args,_,_)=>{
+                RequireProjectScope();var a=Agent();var c=ForProject(args.RequireString("candidateId"),a);
+                return Task.FromResult(a.DecideCandidate(c,args.RequireString("commit"),args.RequireString("decision"),args.RequireString("evidence")));
             });
 
         yield return new("candidate_review","collaboration",
@@ -365,6 +383,73 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
         return await IntegrateCore(project,candidateId,null,ct);
     }
 
+    private async Task VerifyIntegrationPaths(string project,string from,string to,CancellationToken ct)
+    {
+        var changed=await Git(project,["diff","--name-status","-z","--no-renames",from,to],ct,512000);
+        if(changed.ExitCode!=0||changed.StdoutCaptureTruncated||changed.StdoutCapture is null)
+            throw new IOException("Cannot verify every integration path.");
+        var fields=changed.StdoutCapture.Split('\0',StringSplitOptions.RemoveEmptyEntries);
+        if(fields.Length%2!=0)throw new IOException("Malformed Git path list.");
+        for(int i=0;i<fields.Length;i+=2)
+        {
+            if(fields[i].Length!=1||fields[i][0] is not ('A' or 'M' or 'D' or 'T'))
+                throw new IOException("Unexpected integration change type.");
+            guard.ResolvePath(fields[i+1],forWrite:true,forDelete:fields[i]=="D",explicitWorkspace:project);
+        }
+    }
+
+    // Only the local owner may reclaim a worktree, and only if its exact
+    // submitted commit remains reachable from main. No forced removal.
+    public async Task<ToolResult> ArchiveForSupervisorAsync(string workspace,string candidateId,CancellationToken ct=default)
+    {
+        var project=guard.ResolveTrustedWorkspace(workspace);
+        using var projectGate=await guard.AcquireWriteLockAsync(project,ct);
+        using var scope=guard.UseInvocationWorkspace(project);
+        var record=Require(candidateId);
+        if(!Same(record.Workspace,project))throw new UnauthorizedAccessException("Candidate belongs to another project.");
+        if(record.State=="archived")return ToolResult.Ok("Already archived.",record);
+        if(record.State is not ("submitted" or "integrated" or "archiving")||record.SubmittedCommit is null)
+            return ToolResult.Fail("unique_work_preserved","Only submitted proposals proven reachable from main can be archived.");
+        if(isPaused?.Invoke()==true||!config.Autonomy.AllowFileDeletes)
+            return ToolResult.Fail("authorization_required","Host policy does not permit worktree removal.");
+        var root=Root(candidateId);
+        ValidatePrivateRoot(root);
+        using var candidateGate=await guard.AcquireWriteLockAsync(root,ct);
+        await Main(project,ct);
+        var head=await Head(project,ct);
+        if((await Git(project,["merge-base","--is-ancestor",record.SubmittedCommit,head],ct)).ExitCode!=0)
+            return ToolResult.Fail("unique_work_preserved","Submitted commit is not reachable from main. Nothing was deleted.");
+        // An unfinished edit recovery must be reconciled before deleting any checkout.
+        var pending=Path.Combine(paths.DataDir,"pending-patches");
+        if(Directory.Exists(pending)&&Directory.EnumerateFiles(pending,"*.json").Any())
+            return ToolResult.Fail("recovery_required","Pending edit recovery exists. Resolve before archiving.");
+        if(Directory.Exists(root))
+        {
+            using(Enter(new Route(this,record,root,true)))
+            using(guard.UseInvocationWorkspace(root))
+            {
+                if(await Head(root,ct)!=record.SubmittedCommit)
+                    return ToolResult.Fail("unique_work_preserved","Candidate HEAD differs from submitted commit.");
+                var status=await Git(root,["status","--porcelain=v1","-z","--untracked-files=all","--ignored=matching"],ct,512000);
+                if(status.ExitCode!=0||status.StdoutCaptureTruncated||status.StdoutCapture!="")
+                    return ToolResult.Fail("candidate_dirty","Tracked, untracked or ignored files remain. Preserve or explicitly clean them before archiving.");
+            }
+            Save(record with{State="archiving",UpdatedUtc=DateTimeOffset.UtcNow});
+            var removed=await Git(project,["worktree","remove",root],ct,4096,true);
+            if(removed.ExitCode!=0||Directory.Exists(root))
+                return ToolResult.Fail("archive_uncertain","Worktree removal did not verify. Retained metadata; inspect before retrying.",new{candidateId,executionId=removed.ExecutionId},removed.ExecutionId);
+        }
+        else if(record.State!="archiving")
+            return ToolResult.Fail("archive_uncertain","Worktree missing unexpectedly. Preserve metadata for reconciliation.");
+        var listing=await Git(project,["worktree","list","--porcelain","-z"],ct,512000);
+        if(listing.ExitCode!=0||listing.StdoutCaptureTruncated||listing.StdoutCapture is null||
+            listing.StdoutCapture.Split('\0').Any(line=>line.StartsWith("worktree ",StringComparison.Ordinal)&&Same(line[9..],root)))
+            return ToolResult.Fail("archive_uncertain","Git still registers the worktree. No metadata was discarded.");
+        var archived=record with{State="archived",UpdatedUtc=DateTimeOffset.UtcNow};
+        Save(archived);
+        return ToolResult.Ok("Integrated checkout archived. Commit and proposal history retained.",archived);
+    }
+
     private async Task<ToolResult> IntegrateCore(string project,string candidateId,UniversalAgentAccess? access,CancellationToken ct)
     {
         if(!config.Autonomy.AllowGitCommits||!config.Autonomy.AllowFileWrites)
@@ -381,6 +466,9 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
         if(before==commit) return ToolResult.Fail("already_integrated","Main already contains this exact commit; inspect before reconciling the record.");
         if((await Git(project,["merge-base","--is-ancestor",before,commit],ct)).ExitCode!=0)
             return ToolResult.Fail("integration_diverged","Main advanced. Create a fresh integration candidate with this proposal as a source, resolve conflicts and verify it.");
+        await VerifyIntegrationPaths(project,before,commit,ct);
+        if(board.ReviewBlocker(project,record.Id,commit,record.AgentId) is {} blocker)
+            return ToolResult.Fail("review_required",blocker);
         var stat=Exact(await Git(project,["diff","--shortstat",before,commit],ct));
         var approval=await approvals.RequestIntegrationAsync(project,record.Id,
             $"Agent: {record.Username}\nFrom: {before}\nTo: {commit}\n{stat}",ct);
@@ -398,6 +486,9 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
         if(await Head(project,ct)!=before||!await Clean(project,ct)||Require(record.Id)!=record)
             return ToolResult.Fail("approval_stale","Main or candidate changed after review. No integration performed.");
         if(isPaused?.Invoke()==true)return ToolResult.Fail("approval_stale","Writes paused before publication.");
+        await VerifyIntegrationPaths(project,before,commit,ct);
+        if(board.ReviewBlocker(project,record.Id,commit,record.AgentId) is {} changedReview)
+            return ToolResult.Fail("approval_stale",changedReview);
         Save(record with{State="integrating",IntegrationBaseCommit=before,UpdatedUtc=DateTimeOffset.UtcNow});
         var merged=await Git(project,["merge","--ff-only","--no-edit",commit],ct,16384);
         if(merged.ExitCode!=0||await Head(project,ct)!=commit)

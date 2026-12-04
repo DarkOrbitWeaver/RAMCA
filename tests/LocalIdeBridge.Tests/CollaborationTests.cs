@@ -153,4 +153,68 @@ public sealed class CollaborationTests
         Assert.Equal("not_found",Error(await Call(c,"agent_call",new{roomId=room,agentId=bid,credential=Text(b,"credential"),tool="revert_edit",arguments=new{editId=Text(edit,"editId")}})));
         Assert.Contains(Text(edit,"editId"),Success(await Call(c,"agent_call",new{roomId=room,agentId=aid,credential=Text(a,"credential"),tool="agent_history",arguments=new{}})).ToJsonString());
     }
+
+    [Fact]
+    public async Task MultiHunkUndoPreservesIndependentLaterChangesAndRefusesOverlap()
+    {
+        await using var sb=await TestSandbox.CreateAsync();
+        var path=Path.Combine(sb.WorkspaceDir,"multi.txt");
+        var original="a\nanchor-one\nb\nanchor-two\nc\nanchor-three\nd\n";
+        File.WriteAllText(path,original);
+        var url=await sb.Host.Universal.StartLocalAsync(default);
+        var (_,ak)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        var (_,bk)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        using var a=Client(url,ak);using var b=Client(url,bk);
+        Success(await Call(a,"agent_join",new{username="A"}));
+        Success(await Call(b,"agent_join",new{username="B"}));
+        var hash=Text(Success(await Call(a,"read_file",new{path="multi.txt"})),"sha256");
+        var first=Success(await Call(a,"replace_range",new{path="multi.txt",startLine=1,endLine=5,newText="A\nanchor-one\nb\nanchor-two\nC",expectedSha256=hash}));
+        var second=Success(await Call(b,"replace_range",new{path="multi.txt",startLine=3,endLine=7,newText="B\nanchor-two\nc\nanchor-three\nD",expectedSha256=hash}));
+        Assert.Equal("A\nanchor-one\nB\nanchor-two\nC\nanchor-three\nD\n",File.ReadAllText(path));
+        var preview=Success(await Call(a,"revert_edit",new{editId=Text(first,"editId"),previewOnly=true}));
+        Assert.True(preview["selective"]!.GetValue<bool>());
+        Success(await Call(a,"revert_edit",new{editId=Text(first,"editId"),expectedCurrentSha256=Text(preview,"currentSha256")}));
+        Assert.Equal("a\nanchor-one\nB\nanchor-two\nc\nanchor-three\nD\n",File.ReadAllText(path));
+        Success(await Call(b,"revert_edit",new{editId=Text(second,"editId")}));
+        Assert.Equal(original,File.ReadAllText(path));
+        var h=Text(Success(await Call(a,"read_file",new{path="multi.txt"})),"sha256");
+        var overlapping=Success(await Call(a,"replace_range",new{path="multi.txt",startLine=1,endLine=1,newText="first",expectedSha256=h}));
+        var h2=Text(Success(await Call(b,"read_file",new{path="multi.txt"})),"sha256");
+        Success(await Call(b,"replace_range",new{path="multi.txt",startLine=1,endLine=1,newText="dependent",expectedSha256=h2}));
+        Assert.Equal("undo_conflict",Error(await Call(a,"revert_edit",new{editId=Text(overlapping,"editId")})));
+        Assert.StartsWith("dependent\n",File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task SixteenNamedClientsRetainOwnershipAcrossConcurrentCalls()
+    {
+        await using var sb=await TestSandbox.CreateAsync();
+        var url=await sb.Host.Universal.StartLocalAsync(default);
+        var clients=Enumerable.Range(0,16).Select(_=>Client(url,sb.Host.Universal.Issue("disposable",collaborative:true).Key)).ToArray();
+        var elapsed=System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var agents=await Task.WhenAll(clients.Select(async(c,i)=>{
+                var joined=Success(await Call(c,"agent_join",new{username="LOAD-"+i}));
+                return Text(joined["agent"]!,"id");
+            }));
+            Assert.Equal(16,agents.Distinct().Count());
+            await Task.WhenAll(clients.Select(async(c,i)=>{
+                Success(await Call(c,"execute_once",new{operationId="same-id",tool="create_file",arguments=new{path=$"agent-{i}.txt",content=$"value-{i}"}}));
+                for(int j=0;j<4;j++)
+                {
+                    var read=Success(await Call(c,"read_file",new{path=$"agent-{i}.txt"}));
+                    Assert.Contains($"value-{i}",read.ToJsonString());
+                }
+                var history=Success(await Call(c,"agent_history",new{}))["edits"]!.AsArray();
+                Assert.Single(history);
+                Assert.Equal(agents[i],Text(history[0]!,"sessionId"));
+            }));
+            for(int i=0;i<16;i++)Assert.Equal($"value-{i}",File.ReadAllText(Path.Combine(sb.WorkspaceDir,$"agent-{i}.txt")));
+            var metrics=new{clients=16,requests=112,elapsedMs=elapsed.ElapsedMilliseconds,fixture="named HTTP loopback join, replay-safe create, 4 reads and history per identity"};
+            var path=Environment.GetEnvironmentVariable("RAMCA_QA_METRICS");
+            if(!string.IsNullOrWhiteSpace(path))File.WriteAllText(path,System.Text.Json.JsonSerializer.Serialize(metrics));
+        }
+        finally{foreach(var c in clients)c.Dispose();}
+    }
 }

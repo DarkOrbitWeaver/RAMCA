@@ -206,6 +206,14 @@ public sealed class PortablePaths
     // Retry only transient Windows sharing/removal errors while staging still
     // exists. Source writes revalidate the exact preimage after staging and
     // before every retry. Never overwrite a newly appeared file on create.
+    private static string HashFile(string path)
+    {
+        using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(input));
+    }
+    private static string Displacement(string target)=>Path.Combine(Path.GetDirectoryName(target)!,".ramca-preserved-"+Guid.NewGuid().ToString("N")+".bak");
+    private static bool Transient(IOException ex)=>(ex.HResult&0xffff) is 32 or 33 or 1175;
+
     private static void PublishStaged(string staged,string target,string? expectedBefore)
     {
         for(int attempt=0;;attempt++)
@@ -215,26 +223,62 @@ public sealed class PortablePaths
                 File.Move(staged,target,overwrite:false);
                 return;
             }
-            if(expectedBefore is not null)
-            {
-                if(!File.Exists(target))throw new IOException("Target disappeared before publication.");
-                using var input=new FileStream(target,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
-                var actual=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(input));
-                if(!string.Equals(actual,expectedBefore,StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("Target changed before publication; refusing stale replacement.");
-            }
+            if(expectedBefore is not null&&(!File.Exists(target)||
+                !string.Equals(HashFile(target),expectedBefore,StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("Target changed before publication; refusing stale replacement.");
+            var displaced=expectedBefore is null?null:Displacement(target);
             try
             {
-                if(OperatingSystem.IsWindows()&&File.Exists(target))
-                    File.Replace(staged,target,null);
+                if(expectedBefore is null)
+                {
+                    if(OperatingSystem.IsWindows()&&File.Exists(target))File.Replace(staged,target,null);
+                    else File.Move(staged,target,overwrite:true);
+                    return;
+                }
+                if(OperatingSystem.IsWindows())
+                {
+                    // Retain the actual overwritten preimage, not just the earlier
+                    // journal backup. A late external save can never vanish silently.
+                    File.Replace(staged,target,displaced);
+                }
                 else
-                    File.Move(staged,target,overwrite:expectedBefore is null||File.Exists(target));
+                {
+                    File.Move(target,displaced!,overwrite:false);
+                    if(!string.Equals(HashFile(displaced!),expectedBefore,StringComparison.OrdinalIgnoreCase))
+                    {
+                        TryRestoreDisplaced(displaced!,target);
+                        throw new IOException("Late file change detected. Preserved preimage at "+displaced);
+                    }
+                    try{File.Move(staged,target,overwrite:false);}
+                    catch{TryRestoreDisplaced(displaced!,target);throw;}
+                }
+                if(!string.Equals(HashFile(displaced!),expectedBefore,StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Late external change preserved at "+displaced+". Recovery must inspect the displaced bytes.");
+                File.Delete(displaced!);
                 return;
             }
-            catch(IOException ex) when(OperatingSystem.IsWindows() && attempt<4 &&
-                (ex.HResult&0xffff) is 32 or 33 or 1175 && File.Exists(staged)&&File.Exists(target))
+            catch(IOException ex) when(OperatingSystem.IsWindows()&&attempt<4&&Transient(ex)&&
+                File.Exists(staged)&&File.Exists(target)&&(displaced is null||!File.Exists(displaced)))
             {Thread.Sleep(25*(attempt+1));}
         }
+    }
+
+    private static void TryRestoreDisplaced(string displaced,string target)
+    {
+        if(!File.Exists(target))
+            try{File.Move(displaced,target,overwrite:false);}catch(IOException){/* preserve both */ }
+    }
+
+    public static void DeleteVerified(string target,string expectedSha256)
+    {
+        var displaced=Displacement(target);
+        File.Move(target,displaced,overwrite:false);
+        if(!string.Equals(HashFile(displaced),expectedSha256,StringComparison.OrdinalIgnoreCase))
+        {
+            TryRestoreDisplaced(displaced,target);
+            throw new IOException("Delete refused: unexpected preimage; preserved at "+displaced+" if restoration was blocked.");
+        }
+        File.Delete(displaced);
     }
 
     public static void AtomicWriteAllBytes(string targetPath, byte[] bytes)

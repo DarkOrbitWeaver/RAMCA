@@ -514,15 +514,31 @@ public sealed class StateDatabase : IDisposable
             r.IsDBNull(7) ? null : r.GetString(7));
     }
 
-    public IReadOnlyList<SessionRecord> ListSessions(int limit = 20, int offset = 0)
+    // Filter before pagination. A busy unrelated workspace must not hide the
+    // selected project's recent activity, and list views never load job payloads.
+    private static string? WorkspacePredicate(SqliteCommand cmd,IReadOnlyList<string>? workspaces)
+    {
+        if(workspaces is null)return null;
+        if(workspaces.Count==0)return "0=1";
+        if(workspaces.Count>256)throw new ArgumentException("Workspace filter exceeds 256 roots.");
+        var names=new List<string>(workspaces.Count);
+        for(int i=0;i<workspaces.Count;i++)
+        {
+            var name="$ws"+i;names.Add(name);cmd.Parameters.AddWithValue(name,workspaces[i]);
+        }
+        return "workspace "+(OperatingSystem.IsWindows()?"COLLATE NOCASE ":"")+"IN ("+string.Join(",",names)+")";
+    }
+    public IReadOnlyList<SessionRecord> ListSessions(int limit = 20, int offset = 0,IReadOnlyList<string>? workspaces=null)
     {
         limit = Math.Clamp(limit, 1, 100);
         offset = Math.Max(0, offset);
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
+        var predicate=WorkspacePredicate(cmd,workspaces);
+        var where=predicate is null?"":"WHERE "+predicate;
+        cmd.CommandText = $"""
             SELECT id, workspace, status, created_at, updated_at, tool_call_count, error_count, steering_note
-            FROM sessions ORDER BY updated_at DESC LIMIT $limit OFFSET $offset;
+            FROM sessions {where} ORDER BY updated_at DESC LIMIT $limit OFFSET $offset;
             """;
         cmd.Parameters.AddWithValue("$limit", limit);
         cmd.Parameters.AddWithValue("$offset", offset);
@@ -581,7 +597,7 @@ public sealed class StateDatabase : IDisposable
         }
     }
 
-    public IReadOnlyList<ToolCallRecord> ListToolCalls(string? sessionId = null, int limit = 25, int offset = 0, bool errorsOnly = false)
+    public IReadOnlyList<ToolCallRecord> ListToolCalls(string? sessionId = null, int limit = 25, int offset = 0, bool errorsOnly = false,IReadOnlyList<string>? workspaces=null)
     {
         limit = Math.Clamp(limit, 1, 100);
         offset = Math.Max(0, offset);
@@ -594,6 +610,7 @@ public sealed class StateDatabase : IDisposable
             cmd.Parameters.AddWithValue("$sid", sessionId);
         }
         if (errorsOnly) where.Add("success = 0");
+        if(WorkspacePredicate(cmd,workspaces) is {} workspacePredicate)where.Add(workspacePredicate);
         var whereSql = where.Count > 0 ? "WHERE " + string.Join(" AND ", where) : "";
 
         cmd.CommandText = $"""
@@ -839,7 +856,7 @@ public sealed class StateDatabase : IDisposable
         return r.Read() ? ReadJob(r) : null;
     }
 
-    public IReadOnlyList<JobRecord> ListJobs(string? sessionId = null, string? status = null, int limit = 25, int offset = 0)
+    public IReadOnlyList<JobRecord> ListJobs(string? sessionId = null, string? status = null, int limit = 25, int offset = 0,bool includeResult=true,IReadOnlyList<string>? workspaces=null)
     {
         limit = Math.Clamp(limit, 1, 100);
         offset = Math.Max(0, offset);
@@ -848,10 +865,12 @@ public sealed class StateDatabase : IDisposable
         var where = new List<string>();
         if (!string.IsNullOrWhiteSpace(sessionId)) { where.Add("session_id = $sid"); cmd.Parameters.AddWithValue("$sid", sessionId); }
         if (!string.IsNullOrWhiteSpace(status)) { where.Add("status = $st"); cmd.Parameters.AddWithValue("$st", status); }
+        if(WorkspacePredicate(cmd,workspaces) is {} workspacePredicate)where.Add(workspacePredicate);
         var whereSql = where.Count > 0 ? "WHERE " + string.Join(" AND ", where) : "";
+        var payload=includeResult?"result_json":"NULL";
 
         cmd.CommandText = $"""
-            SELECT id, session_id, workspace, tool_name, status, is_idempotent, created_at, started_at, completed_at, result_json, error_message, log_exec_id
+            SELECT id, session_id, workspace, tool_name, status, is_idempotent, created_at, started_at, completed_at, {payload}, error_message, log_exec_id
             FROM jobs {whereSql} ORDER BY created_at DESC LIMIT $limit OFFSET $offset;
             """;
         cmd.Parameters.AddWithValue("$limit", limit);
@@ -1175,16 +1194,19 @@ public sealed class StateDatabase : IDisposable
         }
     }
 
-    public IReadOnlyList<EditJournalRecord> ListRecentEdits(string? sessionId = null, int limit = 20)
+    public IReadOnlyList<EditJournalRecord> ListRecentEdits(string? sessionId = null, int limit = 20,IReadOnlyList<string>? workspaces=null,int offset=0)
     {
         limit = Math.Clamp(limit, 1, 100);
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        var where = string.IsNullOrWhiteSpace(sessionId) ? "" : "WHERE session_id = $sid";
-        if (!string.IsNullOrWhiteSpace(sessionId)) cmd.Parameters.AddWithValue("$sid", sessionId);
+        var filters=new List<string>();
+        if(!string.IsNullOrWhiteSpace(sessionId)){filters.Add("session_id = $sid");cmd.Parameters.AddWithValue("$sid",sessionId);}
+        if(WorkspacePredicate(cmd,workspaces) is {} workspacePredicate)filters.Add(workspacePredicate);
+        var where=filters.Count==0?"":"WHERE "+string.Join(" AND ",filters);
+        cmd.Parameters.AddWithValue("$offset",Math.Max(0,offset));
         cmd.CommandText = $"""
             SELECT edit_id, session_id, workspace, relative_path, operation, before_sha256, after_sha256, existed_before, backup_file_path, lines_added, lines_removed, reverted, created_at
-            FROM edit_journal {where} ORDER BY created_at DESC LIMIT $limit;
+            FROM edit_journal {where} ORDER BY created_at DESC LIMIT $limit OFFSET $offset;
             """;
         cmd.Parameters.AddWithValue("$limit", limit);
         var list = new List<EditJournalRecord>();

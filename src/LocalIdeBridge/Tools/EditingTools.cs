@@ -554,7 +554,7 @@ public static partial class EditingTools
                         if (!string.Equals(actual, t.BeforeHash, StringComparison.OrdinalIgnoreCase))
                             throw new IOException($"Concurrent edit detected for '{item.RelPath}'; transaction must roll back.");
                         if (item.Op == "patch_delete")
-                            File.Delete(item.FullPath);
+                            PortablePaths.DeleteVerified(item.FullPath,t.BeforeHash);
                         else
                             PortablePaths.AtomicWriteAllText(item.FullPath, item.NewContent!, item.Enc,t.BeforeHash);
                         var afterSha = File.Exists(item.FullPath) ? ComputeFileSha256(item.FullPath) : "deleted";
@@ -1035,7 +1035,7 @@ public static partial class EditingTools
 
                 var transactionResult = CommitSingleFileEdit(paths, guard, db, ctx.SessionId, ws, rel, full,
                     editId, "delete_file", beforeSha, "deleted", backup, true, 0, 0,
-                    () => File.Delete(full));
+                    () => PortablePaths.DeleteVerified(full,beforeSha));
                 if (transactionResult is not null) return Task.FromResult(transactionResult);
 
                 onFileMutated?.Invoke(full);
@@ -1054,7 +1054,7 @@ public static partial class EditingTools
             Parameters:
             [
                 new("editId", "string", "Optional specific editId to compute unified diff for."),
-                new("limit", "integer", "Number of recent edit summaries to return when editId is omitted.", Default: 15)
+                new("limit", "integer", "Number of recent edit summaries to return when editId is omitted.", Default: 15),new("maxChars","integer","Bounded diff output, 1000..24000 characters.",Default:4000)
             ],
             Handler: (args, ctx, _) =>
             {
@@ -1082,12 +1082,12 @@ public static partial class EditingTools
 
                 var full = guard.ResolvePath(edit.RelativePath);
                 var backupPath = edit.BackupFilePath is null ? null : ResolveBackupPath(paths, edit);
-                var beforeExists = backupPath is not null && File.Exists(backupPath);
+                var beforeExists = backupPath is not null && File.Exists(backupPath)&&string.Equals(ComputeFileSha256(backupPath),edit.BeforeSha256,StringComparison.OrdinalIgnoreCase);
                 var afterExists = File.Exists(full);
 
                 // A deleted file can be much larger than the text editor's 8 MiB cap.
                 // Don't report an error or invent a text diff for binary snapshots.
-                var canReadText = (!beforeExists || new FileInfo(backupPath!).Length <= MaxEditableFileBytes) &&
+                var canReadText = (!edit.ExistedBefore||beforeExists) && (!beforeExists || new FileInfo(backupPath!).Length <= MaxEditableFileBytes) &&
                                   (!afterExists || new FileInfo(full).Length <= MaxEditableFileBytes);
                 string? diff = null;
                 if (canReadText)
@@ -1096,7 +1096,7 @@ public static partial class EditingTools
                     {
                         var oldLines = beforeExists ? LoadTextFile(backupPath!).Lines : [];
                         var curLines = afterExists ? LoadTextFile(full).Lines : [];
-                        diff = BuildCompactUnifiedDiff(edit.RelativePath, oldLines, curLines);
+                        diff = BuildCompactUnifiedDiff(edit.RelativePath, oldLines, curLines,Math.Clamp(args.OptionalInt("maxChars",4000),1000,24000));
                     }
                     catch (InvalidOperationException) { }
                     catch (DecoderFallbackException) { }
@@ -1117,7 +1117,7 @@ public static partial class EditingTools
                         edit.Reverted,
                         diffAvailable = diff is not null,
                         diff,
-                        note = diff is null ? "Text diff unavailable for binary, non-text or oversized files. Use saved SHA-256 and edit journal instead." : null
+                        note = diff is null ? "Text diff unavailable for binary, oversized or missing/corrupt backup content. Use saved SHA-256 and edit journal instead." : null
                     }));
             });
 
@@ -1148,7 +1148,7 @@ public static partial class EditingTools
                         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                     return Task.FromResult(ToolResult.Fail("wrong_workspace", "Select the edit's original workspace before reverting it."));
 
-                var full = guard.ResolvePath(edit.RelativePath, forWrite: true, explicitWorkspace: ws);
+                var full = guard.ResolvePath(edit.RelativePath, forWrite: true, forDelete: !edit.ExistedBefore, explicitWorkspace: ws);
                 var existsNow = File.Exists(full);
                 string? mergedUndo = null;
                 Encoding? mergedEncoding = null;
@@ -1232,7 +1232,7 @@ public static partial class EditingTools
                         if (mergedUndo is not null)
                             PortablePaths.AtomicWriteAllText(full,mergedUndo,mergedEncoding!,currentHash);
                         else if (restoredSnapshot is null)
-                            File.Delete(full);
+                            PortablePaths.DeleteVerified(full,currentHash);
                         else
                             PortablePaths.AtomicRestoreBackupFile(restoredSnapshot, full,currentHash);
                     }, revertOriginalEditId: editId);
@@ -1629,41 +1629,71 @@ public static partial class EditingTools
         return true;
     }
 
-    public static string BuildCompactUnifiedDiff(string relPath, IReadOnlyList<string> before, IReadOnlyList<string> after, int maxChars = 4000)
+    public static string BuildCompactUnifiedDiff(string relPath,IReadOnlyList<string> before,IReadOnlyList<string> after,int maxChars=4000)
     {
-        var sb = new StringBuilder();
-        sb.Append($"--- a/{relPath}\n+++ b/{relPath}\n");
-
-        // Find common prefix and suffix for a fast, zero-bloat bounded diff.
-        var prefix = 0;
-        var minLen = Math.Min(before.Count, after.Count);
-        while (prefix < minLen && string.Equals(before[prefix], after[prefix], StringComparison.Ordinal))
-            prefix++;
-
-        var suffix = 0;
-        while (suffix < (minLen - prefix) &&
-               string.Equals(before[before.Count - 1 - suffix], after[after.Count - 1 - suffix], StringComparison.Ordinal))
-            suffix++;
-
-        if (prefix == before.Count && prefix == after.Count)
-            return sb.Append("(no changes)").ToString();
-
-        var ctxStart = Math.Max(0, prefix - 2);
-        var oldEnd = Math.Min(before.Count, before.Count - suffix + 2);
-        var newEnd = Math.Min(after.Count, after.Count - suffix + 2);
-
-        sb.Append($"@@ -{ctxStart + 1},{oldEnd - ctxStart} +{ctxStart + 1},{newEnd - ctxStart} @@\n");
-        for (var i = ctxStart; i < prefix && sb.Length < maxChars; i++)
-            sb.Append($" {before[i]}\n");
-        for (var i = prefix; i < before.Count - suffix && sb.Length < maxChars; i++)
-            sb.Append($"-{before[i]}\n");
-        for (var i = prefix; i < after.Count - suffix && sb.Length < maxChars; i++)
-            sb.Append($"+{after[i]}\n");
-        for (var i = before.Count - suffix; i < oldEnd && sb.Length < maxChars; i++)
-            sb.Append($" {before[i]}\n");
-
-        if (sb.Length >= maxChars)
-            sb.Append("... [diff preview truncated]\n");
+        var sb=new StringBuilder();
+        var truncated=false;
+        bool Append(string line)
+        {
+            if(sb.Length+line.Length+1>maxChars){truncated=true;return false;}
+            sb.AppendLine(line);return true;
+        }
+        if(!Append("--- a/"+relPath)||!Append("+++ b/"+relPath))return "[diff preview truncated]";
+        if(before.SequenceEqual(after))return sb.Append("(no changes)").ToString();
+        // Unique unchanged anchors identify disjoint changed regions. A reordered
+        // anchor is not guessed at; in that case show one conservative changed span.
+        static Dictionary<string,int> Index(IReadOnlyList<string> lines)
+        {
+            var map=new Dictionary<string,int>(StringComparer.Ordinal);
+            for(int i=0;i<lines.Count;i++)if(!map.TryAdd(lines[i],i))map[lines[i]]=-1;
+            return map;
+        }
+        var ranges=new List<(int A,int EndA,int B,int EndB)>();
+        int a=0,b=0;
+        void Gap(int ea,int eb)
+        {
+            while(a<ea&&b<eb&&before[a]==after[b]){a++;b++;}
+            while(ea>a&&eb>b&&before[ea-1]==after[eb-1]){ea--;eb--;}
+            if(a!=ea||b!=eb)ranges.Add((a,ea,b,eb));
+        }
+        if(before.Count<=150000&&after.Count<=150000)
+        {
+            var am=Index(before);var bm=Index(after);
+            bool reordered=false;
+            for(int k=0;k<before.Count;k++)
+            {
+                var line=before[k];
+                if(am[line]!=k||!bm.TryGetValue(line,out var n)||n<0)continue;
+                if(n<b){reordered=true;break;}
+                Gap(k,n);a=k+1;b=n+1;
+            }
+            if(reordered){ranges.Clear();a=b=0;}
+        }
+        Gap(before.Count,after.Count);
+        // Emit each change with at most two unchanged context lines. Avoid
+        // overlapping context by grouping nearby regions into a single hunk.
+        for(int n=0;n<ranges.Count&&!truncated;)
+        {
+            var first=ranges[n];int end=n+1;
+            while(end<ranges.Count&&ranges[end].A-ranges[end-1].EndA<=4&&ranges[end].B-ranges[end-1].EndB<=4)end++;
+            var last=ranges[end-1];
+            int prefix=Math.Min(2,Math.Min(first.A,first.B));
+            int suffix=Math.Min(2,Math.Min(before.Count-last.EndA,after.Count-last.EndB));
+            int sa=first.A-prefix,sbIndex=first.B-prefix,ea=last.EndA+suffix,eb=last.EndB+suffix;
+            int countA=ea-sa,countB=eb-sbIndex;
+            if(!Append($"@@ -{(countA==0?sa:sa+1)},{countA} +{(countB==0?sbIndex:sbIndex+1)},{countB} @@"))break;
+            int ia=sa,ib=sbIndex;
+            for(int k=n;k<end&&!truncated;k++)
+            {
+                var span=ranges[k];
+                while(ia<span.A&&ib<span.B&&!truncated){Append(" "+before[ia++]);ib++;}
+                for(;ia<span.EndA&&!truncated;ia++)Append("-"+before[ia]);
+                for(;ib<span.EndB&&!truncated;ib++)Append("+"+after[ib]);
+            }
+            while(ia<ea&&ib<eb&&!truncated){Append(" "+before[ia++]);ib++;}
+            n=end;
+        }
+        if(truncated)sb.AppendLine("... [diff preview truncated]");
         return sb.ToString().TrimEnd();
     }
 

@@ -105,6 +105,15 @@ public sealed partial class AgentBoardStore
                     agent_id TEXT PRIMARY KEY REFERENCES board_agents(id),
                     revision INTEGER NOT NULL, owner_denied TEXT NOT NULL, director_denied TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS board_review_policies (
+                    workspace TEXT PRIMARY KEY,revision INTEGER NOT NULL,
+                    independent_approvals INTEGER NOT NULL,require_qa INTEGER NOT NULL,require_director INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS board_candidate_reviews (
+                    candidate_id TEXT NOT NULL,commit_sha TEXT NOT NULL,reviewer_id TEXT NOT NULL REFERENCES board_agents(id),
+                    decision TEXT NOT NULL,evidence TEXT NOT NULL,updated_at TEXT NOT NULL,
+                    PRIMARY KEY(candidate_id,commit_sha,reviewer_id)
+                );
                 CREATE TABLE IF NOT EXISTS board_invites (
                     code_hash BLOB PRIMARY KEY,
                     room_id TEXT NOT NULL REFERENCES board_rooms(id),
@@ -338,8 +347,8 @@ public sealed partial class AgentBoardStore
         BoardRoom room, string? targetAgentId, string role, int days)
     {
         role = Required(role, "Invited role", 32).ToLowerInvariant();
-        if (role is not ("worker" or "reviewer" or "coordinator"))
-            throw new ArgumentException("Role must be worker, reviewer or coordinator.");
+        if (role is not ("worker" or "reviewer" or "qa" or "coordinator"))
+            throw new ArgumentException("Role must be worker, reviewer, QA or coordinator.");
 
         if (!string.IsNullOrWhiteSpace(targetAgentId))
         {
