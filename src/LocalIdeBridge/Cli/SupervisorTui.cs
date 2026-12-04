@@ -85,7 +85,8 @@ public sealed class SupervisorTui
 
     private string? _displayedApprovalId;
     private bool _approvalScreen;
-    private string _statusBanner = "Ready. Press [I] to copy AI instructions, [E] endpoint, [K] key, or [Q] to quit.";
+    private string _statusBanner = "Ready. [I] Universal agent connection, [V] revoke universal access, [Q] quit.";
+    private Task? _universalAction;
     private string? _cachedGitBranch;
     private DateTimeOffset _lastGitCheckUtc = DateTimeOffset.MinValue;
     private int _lastWidth;
@@ -350,17 +351,29 @@ public sealed class SupervisorTui
             }
             case ConsoleKey.I:
             {
-                var text = _host.Instructions.BuildAgentInstructions();
-                var outPath = Path.Combine(_host.Paths.DataDir, "connection-instructions.md");
-                PortablePaths.AtomicWriteAllText(outPath, text + Environment.NewLine);
-                var (ok, _) = ConnectionInstructions.TryCopyToClipboard(text);
-                _statusBanner = ok
-                    ? "Copied AI connection instructions to clipboard (secret key excluded)."
-                    : $"Saved AI instructions to {outPath} (secret key excluded).";
+                if (key.Modifiers.HasFlag(ConsoleModifiers.Shift))
+                {
+                    var (ok, _) = ConnectionInstructions.TryCopyToClipboard(_host.Instructions.BuildAgentInstructions());
+                    _statusBanner = ok ? "Copied local connection instructions (without key)." : "Clipboard unavailable.";
+                    break;
+                }
+                if (_universalAction is { IsCompleted: false }) break;
+                if (_host.Guard.ActiveWorkspace is not { } workspace)
+                {
+                    _statusBanner = "Select a trusted workspace before sharing.";
+                    break;
+                }
+                _statusBanner = "Preparing universal HTTPS connection (first use downloads verified cloudflared)...";
+                _universalAction = CopyUniversalAsync(workspace);
                 break;
             }
+            case ConsoleKey.V:
+                _statusBanner = "Revoking universal connections...";
+                _universalAction = RevokeUniversalAsync();
+                break;
             case ConsoleKey.R:
             {
+                _host.Universal.StopSharingAsync().GetAwaiter().GetResult();
                 _host.Credentials.Rotate();
                 if (ChatGptTunnelSetup.IsConfigured(_host.Paths))
                 {
@@ -403,6 +416,38 @@ public sealed class SupervisorTui
             }
         }
         return false;
+    }
+
+    private async Task CopyUniversalAsync(string workspace)
+    {
+        UniversalConnection? connection = null;
+        try
+        {
+            connection = await _host.Universal.ShareAsync(workspace).ConfigureAwait(false);
+            if (!connection.Access.IsActive) return;
+            var (ok, _) = ConnectionInstructions.TryCopyToClipboard(connection.Instructions);
+            if (!ok)
+            {
+                connection.Access.Revoke();
+                _statusBanner = "Clipboard unavailable; temporary key revoked. Press I to retry.";
+            }
+            else
+                _statusBanner = "Copied ready-to-use HTTPS URL, API instructions and temporary key. Paste into your AI chat. [V] revoke.";
+        }
+        catch (OperationCanceledException) { _statusBanner = "Universal connection cancelled."; }
+        catch (Exception ex) { _statusBanner = "Universal connection failed: " + _host.Credentials.Redact(ex.Message); }
+        finally { try { if (_wakeSignal.CurrentCount == 0) _wakeSignal.Release(); } catch (SemaphoreFullException) { } }
+    }
+
+    private async Task RevokeUniversalAsync()
+    {
+        try
+        {
+            await _host.Universal.StopSharingAsync().ConfigureAwait(false);
+            _statusBanner = "Universal access revoked; private ChatGPT connection unchanged.";
+        }
+        catch (Exception ex) { _statusBanner = "Universal disconnect: " + _host.Credentials.Redact(ex.Message); }
+        finally { try { if (_wakeSignal.CurrentCount == 0) _wakeSignal.Release(); } catch (SemaphoreFullException) { } }
     }
 
     private void PromptAddWorkspace()
@@ -729,7 +774,7 @@ public sealed class SupervisorTui
 
         Line(Style(new string('─', Math.Max(1, w - 1)), UiTone.Muted));
         Line(Style("[Up/Down] Select  [PgUp/PgDn] Page  [Enter] Details  [Esc] Back", UiTone.Muted));
-        Line("[C] ChatGPT  [E] Endpoint  [K] Key  [I] Instructions  [R] Rotate");
+        Line($"[C] ChatGPT  [I] Universal ({_host.Universal.ActiveSessionCount})  [V] Revoke  [E] Endpoint  [K] Key  [R] Rotate");
         Line(_activeTab == ViewTab.Board
             ? "[B] Views [C] Room [J] Invite [T] Task [M] Steer [L] Pin [X] Unpin [Q] Quit"
             : "[W] View [A] Add [U] Re-enable [S] Session [P] Pause [N] Note [Q] Quit");

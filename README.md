@@ -49,6 +49,10 @@ Keep standard MCP discovery and compatible result mode until the active client h
 
 RAMCA can manage the official OpenAI Secure MCP Tunnel automatically; press **C** in the TUI once to configure it, then simply start RAMCA on later uses. See [One-click ChatGPT connection](docs/ONE_CLICK_CHATGPT.md). This keeps the MCP server private and authenticated.
 
+## Universal one-click HTTP connection
+
+Press **I** in the running supervisor to copy an authenticated public HTTPS connection prompt for the currently viewed trusted workspace. RAMCA automatically downloads and SHA-256-verifies the official cloudflared executable on first use, starts an account-free Quick Tunnel, and verifies the actual public API before copying. Paste into a chat agent with outbound authenticated HTTP or a network-enabled shell; MCP/plugins are not needed. The separate 12-hour session key is not the permanent RAMCA key. Press **V** to revoke all universal access and stop the public tunnel, without interrupting the existing private ChatGPT tunnel. Quick Tunnels are temporary development services, not guaranteed-availability endpoints. Only share with agents you trust: approved developer commands are not an OS sandbox. See [Connecting AI Clients](docs/CONNECTING_AI_CLIENTS.md).
+
 ## Quick Start
 
 1. Extract `LocalIdeBridge-win-x64-portable.zip` to any user-writable folder (for example `C:\Tools\LocalIdeBridge`).
@@ -57,7 +61,8 @@ RAMCA can manage the official OpenAI Secure MCP Tunnel automatically; press **C*
 4. In the supervisor TUI:
    - Press **`E`** to copy the MCP endpoint URL.
    - Press **`K`** to copy the secret access key (masked on screen by default).
-   - Press **`I`** to copy AI-readable connection instructions (secret excluded by default).
+   - Press **`I`** to start and copy a universal public HTTPS connection prompt with a temporary workspace key.
+   - Press **`V`** to revoke universal access, or **`Shift+I`** for local instructions without credentials.
 5. Configure your compatible MCP, HTTP, or CLI agent and start working. Press **`Q`** at any time to stop the listener and clean up all owned processes.
 
 Scripted non-interactive setup is also built in:

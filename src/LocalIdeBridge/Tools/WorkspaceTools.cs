@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using LocalIdeBridge.Core;
+using LocalIdeBridge.Protocols;
 using LocalIdeBridge.Execution;
 using LocalIdeBridge.Storage;
 
@@ -84,7 +85,8 @@ public static class WorkspaceTools
             Handler: async (_, _, ct) =>
             {
                 var ws = guard.RequireActiveWorkspace();
-                var session = db.GetSession(db.ActiveSessionId);
+                // A public workspace capability does not disclose shared session history or notes.
+                var session = UniversalAgentAccess.Current is null ? db.GetSession(db.ActiveSessionId) : null;
                 var repoPolicy = guard.LoadRepoPolicy(ws);
 
                 string? gitBranch = null;

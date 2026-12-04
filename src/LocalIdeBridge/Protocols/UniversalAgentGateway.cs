@@ -1,0 +1,358 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.Logging;
+using LocalIdeBridge.Core;
+using LocalIdeBridge.Execution;
+using LocalIdeBridge.Storage;
+using LocalIdeBridge.Tools;
+
+namespace LocalIdeBridge.Protocols;
+
+public sealed record UniversalConnection(string Instructions, UniversalAgentAccess Access);
+
+/// <summary>On-demand HTTP-only listener. The public tunnel never forwards to
+/// the normal MCP/HTTP listener, and never accepts the permanent RAMCA key.</summary>
+public sealed class UniversalAgentGateway : IAsyncDisposable
+{
+    private readonly AppConfig _config;
+    private readonly WorkspaceGuard _guard;
+    private readonly StateDatabase _db;
+    private readonly ToolRegistry _registry;
+    private readonly PortablePaths _paths;
+    private readonly UniversalQuickTunnel _tunnel;
+    private readonly SemaphoreSlim _lifecycle = new(1, 1);
+    private readonly object _gate = new();
+    private readonly List<UniversalAgentAccess> _sessions = [];
+    private CancellationTokenSource _sharing = new();
+    private WebApplication? _app;
+    private string? _localUrl, _publicUrl;
+    private bool _closed;
+
+    public UniversalAgentGateway(PortablePaths paths, AppConfig config, WorkspaceGuard guard,
+        StateDatabase db, ToolRegistry registry, ChildProcessSupervisor supervisor)
+    {
+        _paths = paths;
+        _config = config;
+        _guard = guard;
+        _db = db;
+        _registry = registry;
+        _tunnel = new UniversalQuickTunnel(paths, supervisor);
+        _tunnel.UnexpectedExit += RevokeSessions;
+    }
+
+    public int ActiveSessionCount
+    {
+        get { lock (_gate) return _sessions.Count(s => s.IsActive); }
+    }
+
+    public async Task<UniversalConnection> ShareAsync(string workspace, CancellationToken ct = default)
+    {
+        var root = _guard.ResolveTrustedWorkspace(workspace);
+        CancellationToken sharingToken;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            sharingToken = _sharing.Token;
+        }
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, sharingToken);
+        var token = linked.Token;
+        await _lifecycle.WaitAsync(token);
+        UniversalAgentAccess? issued = null;
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            if (!_tunnel.IsRunning && _publicUrl is not null)
+            {
+                RevokeSessions();
+                _publicUrl = null;
+            }
+
+            var local = await StartLocalAsync(token);
+            for (int attempt = 0; ; attempt++)
+            {
+                var endpoint = await _tunnel.StartAsync(local, token, preferHttp2: attempt > 0);
+                _publicUrl = endpoint;
+                var (access, key) = Issue(root);
+                issued = access;
+                try
+                {
+                    await VerifyPublicEndpointAsync(endpoint, access, key, token);
+                    token.ThrowIfCancellationRequested();
+                    if (!_tunnel.IsRunning || !access.IsActive)
+                        throw new IOException("Quick Tunnel ended during verification.");
+                    return new UniversalConnection(ConnectionInstructions.BuildUniversalInstructions(endpoint, root, key, access.ExpiresUtc), access);
+                }
+                catch (IOException) when (attempt == 0 && !token.IsCancellationRequested)
+                {
+                    access.Revoke();
+                    // Retry a failed first connection with a fresh public hostname,
+                    // but never disrupt an existing agent to recover a new copy.
+                    if (ActiveSessionCount != 0) throw;
+                    _tunnel.Stop();
+                    _publicUrl = null;
+                    issued = null;
+                    await Task.Delay(500, token);
+                }
+            }
+        }
+        catch
+        {
+            issued?.Revoke();
+            // Do not leave a newly started, unusable public endpoint open. Existing
+            // successfully shared sessions are unaffected by another copy failure.
+            if (ActiveSessionCount == 0)
+            {
+                _tunnel.Stop();
+                _publicUrl = null;
+                await StopLocalAsync();
+            }
+            throw;
+        }
+        finally { _lifecycle.Release(); }
+    }
+
+    // Local code only, not an HTTP endpoint. Also allows deterministic testing
+    // without a third-party tunnel or exposing a real workspace to the internet.
+    public (UniversalAgentAccess Access, string Key) Issue(string workspace)
+    {
+        var root = _guard.ResolveTrustedWorkspace(workspace);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            _sessions.RemoveAll(s => !s.IsActive);
+            if (_sessions.Count >= 16)
+                throw new InvalidOperationException("16 universal sessions are already active; press V to revoke them.");
+            var issued = UniversalAgentAccess.Create(root, TimeSpan.FromHours(12));
+            _sessions.Add(issued.Access);
+            return issued;
+        }
+    }
+
+    private UniversalAgentAccess? Authenticate(HttpRequest request)
+    {
+        var key = request.Headers.Authorization.Count == 1 &&
+            AuthenticationHeaderValue.TryParse(request.Headers.Authorization.ToString(), out var header) &&
+            header.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ? header.Parameter :
+            request.Headers["X-LocalIdeBridge-Key"].Count == 1 ? request.Headers["X-LocalIdeBridge-Key"].ToString() : null;
+        if (key is not { Length: 68 }) return null;
+        lock (_gate) return _sessions.FirstOrDefault(s => s.Verify(key));
+    }
+
+    public async Task<string> StartLocalAsync(CancellationToken ct)
+    {
+        if (_app is not null) return _localUrl!;
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
+        {
+            ApplicationName = "LocalIdeBridge",
+            ContentRootPath = _paths.RootDir
+        });
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(k =>
+        {
+            k.AddServerHeader = false;
+            k.Limits.MaxRequestBodySize = _config.Security.MaxRequestBodyBytes;
+            k.Limits.MaxConcurrentConnections = 64;
+            k.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(15);
+            k.Limits.KeepAliveTimeout = TimeSpan.FromSeconds(60);
+            k.Listen(IPAddress.Loopback, 0, l => l.Protocols = HttpProtocols.Http1);
+        });
+        var app = builder.Build();
+        app.Use(async (context, next) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            // This is a server-to-server API, not a cross-origin web API.
+            if (context.Request.Headers.ContainsKey("Origin"))
+            {
+                await Error("forbidden_origin", "Browser-origin requests are not supported.", 403).ExecuteAsync(context);
+                return;
+            }
+            if (context.Request.Path == "/health" && HttpMethods.IsGet(context.Request.Method))
+            {
+                await next(context);
+                return;
+            }
+            var session = Authenticate(context.Request);
+            if (session is null)
+            {
+                await Error("unauthorized", "A valid temporary RAMCA session key is required.", 401).ExecuteAsync(context);
+                return;
+            }
+            if (!session.Admit(_config.Security.RequestsPerMinute))
+            {
+                context.Response.Headers.RetryAfter = "60";
+                await Error("request_rate_limited", "Session request limit exceeded.", 429).ExecuteAsync(context);
+                return;
+            }
+            using var scope = session.Enter();
+            await next(context);
+        });
+
+        app.MapGet("/health", () => Results.Json(new { ok = true }));
+        app.MapGet("/api/v1/info", () =>
+        {
+            var session = UniversalAgentAccess.Current!;
+            return Results.Json(new { ok = true, sessionId = session.Id, workspace = session.Workspace,
+                expiresUtc = session.ExpiresUtc, transport = "http-json" }, AppConfig.JsonOptions);
+        });
+        app.MapGet("/api/v1/tools", () =>
+        {
+            var tools = _registry.All.Where(UniversalAgentAccess.Allows).Select(t => new
+            {
+                name = t.Name, category = t.Category, description = t.Description,
+                readOnly = t.IsReadOnly, idempotent = t.IsIdempotent, sideEffects = t.SideEffects,
+                inputSchema = t.BuildJsonSchema()
+            }).ToArray();
+            return Results.Json(new { ok = true, count = tools.Length, tools }, AppConfig.JsonOptions);
+        });
+        app.MapGet("/openapi.json", () =>
+        {
+            var document = HttpApiEndpoints.BuildOpenApiDocument(_publicUrl ?? _localUrl!, _registry);
+            var allowed = _registry.All.Where(UniversalAgentAccess.Allows)
+                .Select(t => "/api/v1/tools/" + t.Name + "/invoke")
+                .Append("/health").Append("/api/v1/info").Append("/api/v1/tools").ToHashSet(StringComparer.Ordinal);
+            var routes = document["paths"]!.AsObject();
+            foreach (var name in routes.Select(x => x.Key).Where(x => !allowed.Contains(x)).ToArray())
+                routes.Remove(name);
+            return Results.Text(document.ToJsonString(AppConfig.JsonOptions), "application/json; charset=utf-8");
+        });
+        app.MapPost("/api/v1/tools/{toolName}/invoke", async (string toolName, HttpContext context) =>
+        {
+            var session = UniversalAgentAccess.Current!;
+            JsonObject args;
+            try
+            {
+                var node = await JsonNode.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
+                if (node is not JsonObject obj) return Error("malformed_json", "Request body must be a JSON object.", 400);
+                args = obj;
+                if (args.Count == 1 && args["arguments"] is JsonObject inner && toolName != "job_start")
+                    args = (JsonObject)inner.DeepClone();
+            }
+            catch (JsonException) { return Error("malformed_json", "Request body must be valid JSON.", 400); }
+            catch (Microsoft.AspNetCore.Http.BadHttpRequestException ex) when (ex.StatusCode == 413)
+            { return Error("payload_too_large", "Request body exceeds the configured cap.", 413); }
+
+            var workspaceHeader = context.Request.Headers["X-RAMCA-Workspace"].FirstOrDefault();
+            if (workspaceHeader is not null)
+            {
+                try
+                {
+                    if (!session.SameWorkspace(_guard.ResolveTrustedWorkspace(workspaceHeader)))
+                        return Error("workspace_conflict", "Connection is pinned to its original workspace.", 403);
+                }
+                catch (WorkspaceViolationException)
+                { return Error("workspace_conflict", "Connection is pinned to its original workspace.", 403); }
+            }
+
+            var result = await _registry.InvokeClientAsync(toolName, args, session.Workspace,
+                context.Request.Headers["X-RAMCA-Operation-Id"].FirstOrDefault(), context.RequestAborted);
+            return Results.Json(result, AppConfig.JsonOptions, statusCode: result.Success ? 200 :
+                result.ErrorCode is "authorization_required" or "workspace_conflict" or "workspace_violation" ? 403 :
+                result.ErrorCode is "unknown_tool" or "not_found" ? 404 : 422);
+        });
+        try
+        {
+            await app.StartAsync(ct);
+            _localUrl = app.Urls.Single();
+            _app = app;
+            return _localUrl;
+        }
+        catch { await app.DisposeAsync(); throw; }
+    }
+
+    private static IResult Error(string code, string message, int status) =>
+        Results.Json(new { success = false, errorCode = code, errorMessage = message }, statusCode: status);
+
+    private static async Task VerifyPublicEndpointAsync(string endpoint, UniversalAgentAccess access, string key, CancellationToken ct)
+    {
+        // ParseEndpoint only returns the official trycloudflare.com HTTPS hostname.
+        // Never follow redirects with a credential, even if a tunnel is misconfigured.
+        using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        { Timeout = TimeSpan.FromSeconds(5) };
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(40));
+        string lastStatus = "not reachable";
+        while (!deadline.IsCancellationRequested)
+        {
+            if (!access.IsActive) throw new IOException("Quick Tunnel connection ended before verification.");
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, endpoint + "/api/v1/info");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                using var response = await client.SendAsync(request, deadline.Token);
+                lastStatus = "HTTP " + (int)response.StatusCode;
+                if (response.IsSuccessStatusCode)
+                {
+                    using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(deadline.Token));
+                    if (json.RootElement.TryGetProperty("sessionId", out var id) && id.GetString() == access.Id)
+                        return;
+                }
+            }
+            catch (HttpRequestException) { }
+            catch (JsonException) { }
+            catch (OperationCanceledException) when (!deadline.IsCancellationRequested) { }
+            try { await Task.Delay(1000, deadline.Token); } catch (OperationCanceledException) { break; }
+        }
+        ct.ThrowIfCancellationRequested();
+        throw new IOException($"Quick Tunnel did not reach the authenticated RAMCA endpoint ({lastStatus}). Check network access and press I again.");
+    }
+
+    private void RevokeSessions()
+    {
+        UniversalAgentAccess[] sessions;
+        lock (_gate) { sessions = _sessions.ToArray(); _sessions.Clear(); }
+        foreach (var session in sessions) session.Revoke();
+    }
+
+    private async Task StopLocalAsync()
+    {
+        var app = _app;
+        _app = null;
+        _localUrl = null;
+        if (app is null) return;
+        try
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await app.StopAsync(stop.Token);
+        }
+        catch (OperationCanceledException) { }
+        finally { await app.DisposeAsync(); }
+    }
+
+    public async Task StopSharingAsync()
+    {
+        CancellationTokenSource current;
+        lock (_gate) current = _sharing;
+        current.Cancel();
+        RevokeSessions();
+        await _lifecycle.WaitAsync();
+        try
+        {
+            RevokeSessions();
+            _tunnel.Stop();
+            _publicUrl = null;
+            await StopLocalAsync();
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_sharing, current) && !_closed) _sharing = new();
+            }
+            _lifecycle.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        lock (_gate) { if (_closed) return; _closed = true; }
+        await StopSharingAsync();
+        _tunnel.Dispose();
+    }
+}

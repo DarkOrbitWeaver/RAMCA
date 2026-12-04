@@ -1,5 +1,19 @@
 # Connecting AI Clients
 
+## Universal HTTP: press I, then paste
+
+1. In the running RAMCA supervisor use W to view the intended trusted workspace.
+2. Press I. RAMCA starts a separate loopback HTTP listener and an account-free Cloudflare Quick Tunnel. The first use downloads the official release executable and verifies its published SHA-256; a verified copy is cached under tools/universal-cloudflared.
+3. When RAMCA confirms the public endpoint is authenticated and reachable, paste the complete clipboard prompt into the AI chat. The prompt includes the public URL, live tool catalog, HTTP invocation route, OpenAPI schema and a temporary credential. No account, domain, plugin or MCP configuration is needed.
+4. The agent requests GET /api/v1/info and GET /api/v1/tools, then POST /api/v1/tools/<name>/invoke with a JSON argument object. Use job_start and job_events for long work, execute_once for replay-safe mutations, and read_log for execution IDs from this connection.
+5. Press V to revoke all universal credentials and close the tunnel. Pressing I again issues a fresh key for the viewed workspace; existing valid keys are not replaced. Up to 16 keys are active for 12 hours each. Closing RAMCA also revokes them. Shift+I retains the secret-free local connection prompt.
+
+The public listener accepts only temporary session keys, never the permanent master key, and exposes only the scoped HTTP tool catalog. Project calls, nested jobs and workflows are pinned to the original trusted workspace even when the supervisor changes views. Shared session/board administration and workspace addition are not available to these keys; select another owner-approved workspace and press I to share it. Exact job and workflow records must belong to the pinned workspace, and logs must have been produced by that connection. Existing MCP and private ChatGPT transport are independent.
+
+**Security:** A copied prompt contains a credential. Treat it as a password, do not publish it or paste it into untrusted agents, and revoke when finished. It is never persisted by RAMCA or printed to the terminal, but clipboard history and the recipient chat provider may retain it. Revocation cancels supported in-flight work; already completed effects cannot be undone automatically. Workspace validation constrains RAMCA file tools, not arbitrary approved executables; an agent allowed to run commands must be trusted with that authority.
+
+Quick Tunnels require outbound connectivity from RAMCA and from the AI's HTTP client. Their URL is temporary, they have no uptime guarantee, and they do not support SSE; this feature uses ordinary JSON HTTP requests. Text-only/search-only chatbots cannot execute this prompt. No browser CORS access is exposed. If setup fails, RAMCA does not copy an unverified URL.
+
 ## Critical Compatibility Rule
 
 **Pasting connection instructions into a normal AI chat box does not automatically give that website access to your computer.**

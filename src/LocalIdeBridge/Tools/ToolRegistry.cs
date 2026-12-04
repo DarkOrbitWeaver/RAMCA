@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using LocalIdeBridge.Core;
+using LocalIdeBridge.Protocols;
 using LocalIdeBridge.Storage;
 
 namespace LocalIdeBridge.Tools;
@@ -225,11 +226,23 @@ public sealed class ToolRegistry
         using var sessionScope = _db.UseInvocationSession(ctx.SessionId);
         var workspace = tool.Name == "workspace_select" ? null :
             ctx.WorkspaceRoot ?? (ctx.WorkspaceSelection is null ? _guard.ActiveWorkspace : null);
+        var universal = UniversalAgentAccess.Current;
+        if (universal is not null)
+        {
+            if (workspace is not null && !universal.SameWorkspace(workspace))
+                return ToolResult.Fail("workspace_conflict", "This connection is pinned to its authorized workspace.");
+            workspace = universal.Workspace;
+        }
         ctx = ctx with { WorkspaceRoot = workspace };
         ToolResult result;
+        using var accessCancellation = universal is null ? null :
+            CancellationTokenSource.CreateLinkedTokenSource(ct, universal.Cancellation);
+        if (accessCancellation is not null) ct = accessCancellation.Token;
 
         try
         {
+            if (universal is not null && universal.Check(tool, args, _db, this) is { } denied)
+                return denied;
             // Nested jobs, workflows and replay envelopes inherit their outer root.
             // A nested workspace argument can confirm it, but never redirect it.
             if (tool.Name != "workspace_select" && args.TryGetPropertyValue("workspace", out var nestedWorkspace))
@@ -298,6 +311,7 @@ public sealed class ToolRegistry
             sw.Stop();
         }
 
+        universal?.Observe(result);
         if (!result.Success)
             Interlocked.Increment(ref _totalErrors);
 

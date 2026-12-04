@@ -32,6 +32,7 @@ public sealed class WorkbenchHost : IAsyncDisposable
     public ChildProcessSupervisor ProcessSupervisor { get; }
     public ProcessRunner Runner { get; }
     public TunnelManager Tunnel { get; }
+    public UniversalAgentGateway Universal { get; }
     public SearchAndIntelTools CodeIntel { get; }
     public ToolRegistry Registry { get; }
     public JobManager Jobs { get; }
@@ -126,6 +127,7 @@ public sealed class WorkbenchHost : IAsyncDisposable
                 Handler: (args, _, ct) => WorkspaceApprovals.RequestAsync(args.RequireString("path"), args.OptionalString("alias"), ct)
             ), advertise: false);
 
+            Universal = new UniversalAgentGateway(Paths, Config, Guard, Database, Registry, ProcessSupervisor);
             Instructions = new ConnectionInstructions(Config, Guard, Registry, Tunnel);
             Mcp = new McpServer(Config, Guard, Database, Registry, Instructions, Logger);
         }
@@ -251,7 +253,8 @@ public sealed class WorkbenchHost : IAsyncDisposable
         var sw = Stopwatch.StartNew();
 
         WorkspaceApprovals.SetInteractive(false);
-        // 1. Stop external tunnel immediately.
+        // 1. Stop external access immediately.
+        await Universal.DisposeAsync().ConfigureAwait(false);
         Tunnel.Stop();
 
         // 2. Stop accepting new HTTP/MCP connections and release socket port.

@@ -40,7 +40,9 @@ public sealed class ConnectionInstructions
     /// </summary>
     public string BuildAgentInstructions()
     {
-        var baseUrl = GetEffectiveBaseUrl();
+        var effective = GetEffectiveBaseUrl();
+        var baseUrl = Uri.TryCreate(effective, UriKind.Absolute, out var uri) &&
+            uri.Scheme is "http" or "https" ? effective : _config.GetEffectiveBaseUrl();
         var mcpUrl = $"{baseUrl}/mcp";
         var ws = _guard.ActiveWorkspace ?? "(none)";
  
@@ -82,6 +84,50 @@ public sealed class ConnectionInstructions
         sb.AppendLine("- The listener runs only while LocalIdeBridge is open; closing it stops the server and terminates all owned child processes.");
         return sb.ToString().TrimEnd();
     }
+
+    /// <summary>Contains a temporary secret; copy directly to the clipboard, never persist or log.</summary>
+    public static string BuildUniversalInstructions(string endpoint, string workspace, string key, DateTimeOffset expiresUtc)
+        => $$"""
+        # RAMCA — Universal AI Agent Connection
+
+        You have an authorized connection to a trusted coding workspace on the user's PC.
+        No MCP, plugins, account, local installation, or special client is required. Use ordinary
+        authenticated HTTPS requests from your own HTTP, shell, or Python tool.
+
+        Base URL: {{endpoint}}
+        HTTP API: {{endpoint}}/api/v1
+        Live tool schemas: GET {{endpoint}}/api/v1/tools
+        OpenAPI: GET {{endpoint}}/openapi.json
+        Authorized workspace: {{workspace}}
+        Temporary access key (keep secret, never echo or put in a URL): {{key}}
+        Expires UTC: {{expiresUtc:O}}
+
+        Send Authorization: Bearer <the temporary access key above> with EVERY request.
+        For example, using curl (substitute the exact temporary access key above):
+        curl -sS -H "Authorization: Bearer <KEY>" "{{endpoint}}/api/v1/info"
+        curl -sS -H "Authorization: Bearer <KEY>" "{{endpoint}}/api/v1/tools"
+        curl -sS -X POST -H "Authorization: Bearer <KEY>" -H "Content-Type: application/json" -d '{}' "{{endpoint}}/api/v1/tools/project_context/invoke"
+
+        To invoke ANY advertised tool:
+        POST {{endpoint}}/api/v1/tools/<tool_name>/invoke
+        Content-Type: application/json
+        Body: the tool's argument object (not JSON-RPC). Read the returned success/data/errorCode fields.
+        Workspace is pinned by the temporary key; omit workspace, or use the exact authorized workspace above.
+        Do not send the key to other services or include it in generated code, logs, or responses.
+
+        Start by actually requesting /api/v1/info and the live tool catalog. If successful, call project_context.
+        For related file reads use read_context. For long operations use job_start with tool and arguments,
+        then job_events with jobId, afterEventId, waitMs:25000, waitForTerminal:true, includeResult:true.
+        For mutations that must survive lost replies, use execute_once with a unique stable operationId,
+        tool and arguments. Retry with the SAME ID and arguments, never blindly repeat a mutation.
+        Use read_log with an executionId returned by your own calls; stay inside this workspace.
+        Use the live schemas, not invented tools. Follow the local supervisor's pause, Git and workspace policies.
+        Stay on the current branch unless the owner explicitly requests another branch.
+
+        The URL and key stop working when RAMCA closes, the owner presses V, the tunnel ends,
+        or the key expires. A pure text/search-only chat or a sandbox with no outbound authenticated
+        HTTPS cannot connect; explain that limitation instead of pretending to execute tools.
+        """;
 
     public string BuildClientTemplate(string clientName)
         => BuildClientTemplateOffline(clientName, GetEffectiveBaseUrl(), Environment.ProcessPath ?? @"C:\LocalIdeBridge\LocalIdeBridge.exe");
@@ -180,15 +226,16 @@ public sealed class ConnectionInstructions
                 {
                     var found = ProcessRunner.FindOnPath(cmd);
                     if (found is null) continue;
-                    using var proc = Process.Start(new ProcessStartInfo
+                    var psi = new ProcessStartInfo
                     {
                         FileName = found,
                         UseShellExecute = false,
                         CreateNoWindow = true,
                         RedirectStandardInput = true
-                    });
+                    };
+                    foreach (var a in args) psi.ArgumentList.Add(a);
+                    using var proc = Process.Start(psi);
                     if (proc is null) continue;
-                    foreach (var a in args) proc.StartInfo.ArgumentList.Add(a);
                     proc.StandardInput.Write(text);
                     proc.StandardInput.Close();
                     if (proc.WaitForExit(2000) && proc.ExitCode == 0)

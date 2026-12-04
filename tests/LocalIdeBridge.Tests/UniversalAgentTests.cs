@@ -1,0 +1,190 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json.Nodes;
+using LocalIdeBridge.Core;
+using LocalIdeBridge.Execution;
+using LocalIdeBridge.Protocols;
+using Xunit;
+
+namespace LocalIdeBridge.Tests;
+
+public sealed class UniversalAgentTests
+{
+    private static HttpClient Client(string url, string? key = null)
+    {
+        var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            BaseAddress = new Uri(url.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(45)
+        };
+        if (key is not null) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        return client;
+    }
+
+    private static async Task<(HttpStatusCode Status, JsonNode Body)> Call(HttpClient client, string tool, object args)
+    {
+        using var response = await client.PostAsync("api/v1/tools/" + tool + "/invoke", TestSandbox.JsonBody(args));
+        return (response.StatusCode, JsonNode.Parse(await response.Content.ReadAsStringAsync())!);
+    }
+
+    [Fact]
+    public void QuickTunnelEndpointParserDoesNotAcceptDocumentationOrSpoofedHosts()
+    {
+        Assert.Equal("https://my-test-agent.trycloudflare.com", UniversalQuickTunnel.ParseEndpoint(
+            "| https://my-test-agent.trycloudflare.com |"));
+        foreach (string line in new[]
+        {
+            "https://developers.cloudflare.com/tunnel/",
+            "https://agent.trycloudflare.com.evil.example",
+            "https://agent.trycloudflare.com@evil.example",
+            "https://agent.trycloudflare.com:9999",
+            "http://agent.trycloudflare.com"
+        })
+            Assert.Null(UniversalQuickTunnel.ParseEndpoint(line));
+    }
+
+    [Fact]
+    public void TemporaryKeysAreIndependentRevocableAndRedacted()
+    {
+        var (one, key1) = UniversalAgentAccess.Create(Path.GetTempPath(), TimeSpan.FromMinutes(5));
+        var (two, key2) = UniversalAgentAccess.Create(Path.GetTempPath(), TimeSpan.FromMinutes(5));
+        Assert.NotEqual(key1, key2);
+        Assert.True(one.Verify(key1));
+        Assert.False(one.Verify(key2));
+        one.Revoke();
+        Assert.False(one.Verify(key1));
+        Assert.True(two.Verify(key2));
+        two.Revoke();
+        var (expired, key3) = UniversalAgentAccess.Create(Path.GetTempPath(), TimeSpan.Zero);
+        Assert.False(expired.Verify(key3));
+        var text = ConnectionInstructions.BuildUniversalInstructions("https://example.trycloudflare.com", "fixture", key1, one.ExpiresUtc);
+        Assert.Contains(key1, text);
+        Assert.Contains("https://example.trycloudflare.com/api/v1/tools/project_context/invoke", text);
+        Assert.Contains("No MCP", text);
+        Assert.DoesNotContain("OpenAI private tunnel", text);
+    }
+
+    [Fact]
+    public async Task UniversalHttpUsesOnlyTemporaryKeysAndPinsWorkspaceAcrossNestedCalls()
+    {
+        await using var sandbox = await TestSandbox.CreateAsync();
+        sandbox.Host.Guard.RegisterLiveWorkspace(sandbox.OutsideDir, "other");
+        File.WriteAllText(Path.Combine(sandbox.WorkspaceDir, "fixture.txt"), "workspace-A");
+        string url = await sandbox.Host.Universal.StartLocalAsync(default);
+        var (access, key) = sandbox.Host.Universal.Issue("disposable");
+        var (second, otherKey) = sandbox.Host.Universal.Issue("other");
+        using var owner = sandbox.CreateClient();
+        using var unauthenticated = Client(url);
+        using var permanent = Client(url, sandbox.Host.Credentials.GetSecretForExplicitCopy());
+        using var agent = Client(url, key);
+        using var other = Client(url, otherKey);
+        Assert.Equal(HttpStatusCode.OK, (await unauthenticated.GetAsync("health")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await unauthenticated.GetAsync("api/v1/tools")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await permanent.GetAsync("api/v1/tools")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await sandbox.CreateClient(overrideKey: key).GetAsync("api/v1/tools")).StatusCode);
+        var info = JsonNode.Parse(await agent.GetStringAsync("api/v1/info"))!;
+        Assert.Equal(access.Id, info["sessionId"]!.GetValue<string>());
+        Assert.Equal(sandbox.WorkspaceDir, info["workspace"]!.GetValue<string>());
+        var catalog = await agent.GetStringAsync("api/v1/tools");
+        Assert.Contains("\"project_context\"", catalog);
+        Assert.DoesNotContain("\"workspace_request_add\"", catalog);
+        Assert.DoesNotContain("\"session_switch\"", catalog);
+        var openapi = await agent.GetStringAsync("openapi.json");
+        Assert.Contains("/api/v1/tools/project_context/invoke", openapi);
+        Assert.DoesNotContain("/api/v1/tools/workspace_select/invoke", openapi);
+        Assert.DoesNotContain("\"/mcp\"", openapi);
+        Assert.Equal(HttpStatusCode.NotFound, (await agent.PostAsync("mcp", TestSandbox.JsonBody(new { }))).StatusCode);
+
+        // The supervisor can change the viewed workspace without reassigning either key.
+        sandbox.Host.Guard.SelectWorkspace("other");
+        var read = await Call(agent, "read_file", new { path = "fixture.txt" });
+        Assert.True(read.Body["success"]!.GetValue<bool>(), read.Body.ToJsonString());
+        Assert.Contains("workspace-A", read.Body.ToJsonString());
+        var readOther = await Call(other, "read_file", new { path = "private.txt" });
+        Assert.True(readOther.Body["success"]!.GetValue<bool>(), readOther.Body.ToJsonString());
+        Assert.Equal(HttpStatusCode.Forbidden, (await Call(agent, "read_file", new { path = "private.txt", workspace = "other" })).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Call(agent, "workspace_select", new { workspace = "other" })).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Call(agent, "execute_once", new
+        {
+            operationId = "blocked-session-switch", tool = "session_switch", arguments = new { action = "new" }
+        })).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Call(agent, "execute_once", new
+        {
+            operationId = "blocked-workspace-request", tool = "workspace_request_add", arguments = new { path = sandbox.OutsideDir }
+        })).Status);
+
+        var project = await Call(agent, "project_context", new { });
+        Assert.True(project.Body["success"]!.GetValue<bool>(), project.Body.ToJsonString());
+        var started = await Call(agent, "job_start", new { tool = "read_file", arguments = new { path = "fixture.txt" } });
+        Assert.True(started.Body["success"]!.GetValue<bool>(), started.Body.ToJsonString());
+        string jobId = started.Body["data"]!["jobId"]!.GetValue<string>();
+        var job = await Call(agent, "job_events", new { jobId, waitMs = 25000, waitForTerminal = true, includeResult = true });
+        Assert.True(job.Body["success"]!.GetValue<bool>(), job.Body.ToJsonString());
+        Assert.Contains("workspace-A", job.Body.ToJsonString());
+        Assert.Equal(HttpStatusCode.NotFound, (await Call(other, "job_status", new { jobId })).Status);
+
+        var nested = await Call(agent, "job_start", new
+        {
+            tool = "execute_once", arguments = new { operationId = "nested-blocked", tool = "workspace_request_add", arguments = new { path = sandbox.OutsideDir } }
+        });
+        Assert.True(nested.Body["success"]!.GetValue<bool>(), nested.Body.ToJsonString());
+        var nestedId = nested.Body["data"]!["jobId"]!.GetValue<string>();
+        var rejected = await Call(agent, "job_events", new { jobId = nestedId, waitMs = 25000, waitForTerminal = true, includeResult = true });
+        Assert.Contains("authorization_required", rejected.Body.ToJsonString());
+        Assert.Null(sandbox.Host.WorkspaceApprovals.Pending);
+
+        var workflow = await Call(agent, "workflow_run", new
+        {
+            steps = new[] { new { id = "read", tool = "read_file", arguments = new { path = "fixture.txt", workspace = "other" } } }
+        });
+        Assert.False(workflow.Body["success"]!.GetValue<bool>());
+        Assert.Contains("workspace_conflict", workflow.Body.ToJsonString());
+        Assert.DoesNotContain("SENSITIVE_OUTSIDE_DATA", workflow.Body.ToJsonString());
+
+        // Replay-safe mutations are still usable and never escape the pinned workspace.
+        var mutation = new { operationId = "write-fixture-once", tool = "create_file", arguments = new { path = "new.txt", content = "written" } };
+        Assert.True((await Call(agent, "execute_once", mutation)).Body["success"]!.GetValue<bool>());
+        Assert.True((await Call(agent, "execute_once", mutation)).Body["success"]!.GetValue<bool>());
+        Assert.Equal("written", File.ReadAllText(Path.Combine(sandbox.WorkspaceDir, "new.txt")));
+        Assert.False(File.Exists(Path.Combine(sandbox.OutsideDir, "new.txt")));
+        Assert.Equal(HttpStatusCode.NotFound, (await Call(other, "operation_status", new { operationId = "write-fixture-once" })).Status);
+
+        access.Revoke();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await agent.GetAsync("api/v1/tools")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await other.GetAsync("api/v1/tools")).StatusCode);
+        await sandbox.Host.Universal.StopSharingAsync();
+        Assert.False(second.IsActive);
+        Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync("api/v1/tools")).StatusCode);
+        Assert.False(File.Exists(Path.Combine(sandbox.Paths.DataDir, "connection-instructions.md")));
+    }
+
+    private sealed class QuickTunnelFactAttribute : FactAttribute
+    {
+        public QuickTunnelFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("RAMCA_QA_QUICK_TUNNEL") != "1")
+                Skip = "Opt in to real external Quick Tunnel against disposable test data only.";
+        }
+    }
+
+    [QuickTunnelFact]
+    public async Task RealQuickTunnelPublishesAnAuthenticatedDisposableWorkspace()
+    {
+        await using var sandbox = await TestSandbox.CreateAsync();
+        File.WriteAllText(Path.Combine(sandbox.WorkspaceDir, "qa.txt"), "ramca-quick-tunnel-test");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        var share = await sandbox.Host.Universal.ShareAsync("disposable", timeout.Token);
+        // The secret is generated by this isolated test and never printed or persisted.
+        var lines = share.Instructions.Split('\n');
+        string url = lines.Single(l => l.StartsWith("Base URL: "))[10..].Trim();
+        string key = lines.Single(l => l.StartsWith("Temporary access key")).Split(": ", 2)[1].Trim();
+        using var client = Client(url, key);
+        var read = await Call(client, "read_file", new { path = "qa.txt" });
+        Assert.True(read.Body["success"]!.GetValue<bool>(), "External HTTP read was rejected.");
+        Assert.Contains("ramca-quick-tunnel-test", read.Body.ToJsonString());
+        using var unauthorized = Client(url);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await unauthorized.GetAsync("api/v1/tools")).StatusCode);
+        share.Access.Revoke();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("api/v1/tools")).StatusCode);
+        await sandbox.Host.Universal.StopSharingAsync();
+    }
+}
