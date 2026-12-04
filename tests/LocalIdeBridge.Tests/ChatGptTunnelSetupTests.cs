@@ -42,4 +42,43 @@ public sealed class ChatGptTunnelSetupTests
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task DesktopConfigurationRejectsInvalidCredentialsWithoutWritingFiles()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"ramca-private-config-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            var paths=new PortablePaths(root);
+            await Assert.ThrowsAsync<ArgumentException>(()=>ChatGptTunnelSetup.ConfigureAsync(paths,"invalid","not-a-key"));
+            Assert.False(File.Exists(ChatGptTunnelSetup.SettingsFile(paths)));
+            Assert.False(File.Exists(ChatGptTunnelSetup.KeyFile(paths)));
+        }
+        finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+    }
+
+    [Fact]
+    public async Task WindowsPrivateConfigurationPersistsAndReplacesRestrictedFixtureKey()
+    {
+        if(!OperatingSystem.IsWindows())return;
+        var root=Path.Combine(Path.GetTempPath(),"ramca-private-config-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            var paths=new PortablePaths(root);paths.EnsureDirectories();
+            // A fixture file prevents download. It is never launched.
+            var client=Path.Combine(paths.ToolsDir,"tunnel-client.exe");
+            File.WriteAllText(client,"not an executable; fixture only");
+            var id="tunnel_"+new string('a',32);
+            await ChatGptTunnelSetup.ConfigureAsync(paths,id,"sk-"+new string('a',32));
+            Assert.Equal(id,ChatGptTunnelSetup.Load(paths)?.TunnelId);
+            Assert.Equal("sk-"+new string('a',32),File.ReadAllText(ChatGptTunnelSetup.KeyFile(paths)).Trim());
+            var replacement="tunnel_"+new string('b',32);
+            await ChatGptTunnelSetup.ConfigureAsync(paths,replacement,"sk-"+new string('b',32));
+            Assert.Equal(replacement,ChatGptTunnelSetup.Load(paths)?.TunnelId);
+            Assert.Equal("sk-"+new string('b',32),File.ReadAllText(ChatGptTunnelSetup.KeyFile(paths)).Trim());
+            ChatGptTunnelSetup.Disable(paths);
+            Assert.False(ChatGptTunnelSetup.IsConfigured(paths));
+        }
+        finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+    }
 }

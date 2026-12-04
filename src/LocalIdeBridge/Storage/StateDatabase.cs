@@ -456,10 +456,12 @@ public sealed class StateDatabase : IDisposable
         }
     }
 
-    public void SetSteeringNote(string? note)
+    public void SetSteeringNote(string? note,string? expectedSessionId=null)
     {
         lock (_writeLock)
         {
+            if(expectedSessionId is not null&&_activeSessionId!=expectedSessionId)
+                throw new InvalidOperationException("Active session changed; reopen the steering note.");
             using var conn = OpenConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "UPDATE sessions SET steering_note = $note, updated_at = $now WHERE id = $id;";

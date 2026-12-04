@@ -22,7 +22,7 @@ For named multi-agent work, read [Named collaboration](COLLABORATION.md). Use id
 
 ## Connection and compatibility
 
-- **Universal HTTP prompt:** the owner presses I in RAMCA to start and verify a public Quick Tunnel and copy a temporary workspace-pinned credential plus live API endpoints. Use GET /api/v1/info, GET /api/v1/tools and POST /api/v1/tools/<tool>/invoke with direct JSON arguments and Bearer authentication. MCP is unnecessary for this transport. Do not log or echo the credential. The owner can revoke with V; the permanent key and private ChatGPT tunnel are unchanged.
+- **Universal HTTP prompt:** the owner uses Copy invite or Ctrl+I in RAMCA Desktop (I in the terminal) to start and verify a public Quick Tunnel and copy a temporary workspace-pinned credential plus live API endpoints. Use GET /api/v1/info, GET /api/v1/tools and POST /api/v1/tools/<tool>/invoke with direct JSON arguments and Bearer authentication. MCP is unnecessary for this transport. Do not log or echo the credential. The owner can revoke through Connect (V in the terminal); the permanent key and private ChatGPT tunnel are unchanged.
 
 - MCP: `<BASE_URL>/mcp`; HTTP: `<BASE_URL>/api/v1`; CLI: `LocalIdeBridge cli --endpoint <BASE_URL> <command> --json`. Send `Authorization: Bearer <KEY>` or `X-LocalIdeBridge-Key: <KEY>`.
 - Keep `integrations.mcpToolProfile: "standard"` for direct access to routine tools. The optional `compact` profile advertises 18 tools and uses `tool_discover` / `tool_read` / `execute_once` for specialists. A smaller catalog can cost extra discovery calls; choose based on measured client behavior.

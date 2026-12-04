@@ -35,7 +35,7 @@ internal sealed partial class MainWindow:Form
     private int dirty=1,ticks;
     private Task? refreshTask,startTask,actionTask;
     private string? approvalId;
-    private string? lastGitWorkspace;
+    private string? lastGitWorkspace; private DateTimeOffset statusUntil;
     private readonly bool smoke;
     internal int ExitCode{get;private set;}
 
@@ -62,7 +62,7 @@ internal sealed partial class MainWindow:Form
         top.Controls.Add(left,0,0);
         var right=Theme.Flow();connectButton=Theme.Button("Connect",()=>OpenConnections(),"connect",true);
         pauseButton=Theme.Button("Pause writes",TogglePause,"pause");
-        right.Controls.Add(connectButton);right.Controls.Add(pauseButton);right.Controls.Add(Theme.Button("Settings",()=>Navigate("Settings"),"settings"));
+        right.Controls.Add(Theme.Button("Copy invite",async()=>await QuickShare(true),"copy",true));right.Controls.Add(connectButton);right.Controls.Add(pauseButton);
         top.Controls.Add(right,1,0);header.Controls.Add(top);shell.Controls.Add(header,0,0);
 
         var ap=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Padding=new Padding(12,5,8,4)};
@@ -103,7 +103,15 @@ internal sealed partial class MainWindow:Form
         timer.Tick+=(_,_)=>Tick();
         Shown+=(_,_)=>{NativeAppearance.Apply(this);startTask=Start();};
         FormClosing+=OnClosing;
-        KeyDown+=(_,e)=>{if(e.Control&&e.KeyCode==Keys.K){OpenConnections();e.Handled=true;}else if(e.Control&&e.KeyCode==Keys.R){InvalidateSnapshot();e.Handled=true;}};
+                KeyDown+=async(_,e)=>{
+            if(!e.Control||host is null||closing)return;
+            if(e.KeyCode==Keys.I){e.SuppressKeyPress=true;await QuickShare(!e.Alt);}
+            else if(e.KeyCode==Keys.K){e.SuppressKeyPress=true;OpenConnections();}
+            else if(e.KeyCode==Keys.R){e.SuppressKeyPress=true;InvalidateSnapshot();}
+            else if(e.KeyCode==Keys.D1){e.SuppressKeyPress=true;Navigate("Workspaces");}
+            else if(e.KeyCode==Keys.D2){e.SuppressKeyPress=true;Navigate("Chat");}
+            else if(e.KeyCode==Keys.D3){e.SuppressKeyPress=true;Navigate("Changes");}
+        };
         Navigate("Chat");SetReady(false);
     }
 
@@ -125,16 +133,49 @@ internal sealed partial class MainWindow:Form
             SetReady(true);SetStatus("Listener "+Host.BoundLocalUrl+" · "+Host.Registry.All.Count+" tools");
             timer.Start();await RefreshSnapshot();
             if(snapshot.Workspace is null)Navigate("Workspaces");
+            else if(snapshot.Room is null)
+            {
+                var ws=snapshot.Workspace;
+                await Task.Run(()=>Host.Board.GetOrCreateRoom("Engineering",ws));
+                await RefreshSnapshot();
+            }
         }
         catch(OperationCanceledException) when(closing){}
         catch(Exception ex)
         {
             ExitCode=1;SetStatus("Startup failed: "+ex.Message,true);serverBadge.Text="Offline";serverBadge.ForeColor=Theme.ErrorText;
-            if(!smoke&&!closing)MessageBox.Show(this,ex.Message,"RAMCA startup",MessageBoxButtons.OK,MessageBoxIcon.Error);
+                        if(!smoke&&!closing)
+            {
+                if(MessageBox.Show(this,ex.Message+"\n\nEdit listener and resource settings for the next launch?","RAMCA startup",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)==DialogResult.Yes)
+                {
+                    try
+                    {
+                        using var lease=WorkbenchHost.AcquirePortableLease(paths);
+                        var config=AppConfig.Load(paths);
+                        using var dlg=new RestartSettingsDialog(RestartPreferences.Load(paths)??RestartPreferences.From(config),RestartPreferences.Load(paths) is not null);
+                        if(dlg.ShowDialog(this)==DialogResult.OK)
+                        {
+                            if(dlg.Discard)RestartPreferences.Clear(paths);else dlg.Result.Save(paths);
+                            MessageBox.Show(this,"Settings saved. Close and reopen RAMCA to try again.","RAMCA");
+                        }
+                    }
+                    catch(Exception recovery){MessageBox.Show(this,recovery.Message,"Startup settings unavailable");}
+                }
+            }
         }
     }
     private void OnLogEvent(ActivityEvent _)=>InvalidateSnapshot();
-    private void OnToolCompleted(ToolCompletionReceipt _)=>InvalidateSnapshot();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long,string> recentExecutionIds=new();
+    private void OnToolCompleted(ToolCompletionReceipt receipt)
+    {
+        if(receipt.Result.ExecutionId is {} id)
+        {
+            recentExecutionIds[receipt.CallId]=id;
+            if(recentExecutionIds.Count>256)
+                foreach(var key in recentExecutionIds.Keys.Order().Take(64))recentExecutionIds.TryRemove(key,out _);
+        }
+        InvalidateSnapshot();
+    }
     private void SetReady(bool ready){connectButton.Enabled=ready;pauseButton.Enabled=ready;workspacePicker.Enabled=ready;sidebar.Enabled=ready;}
     private void InvalidateSnapshot()=>Interlocked.Exchange(ref dirty,1);
     private void Tick()
@@ -205,7 +246,7 @@ internal sealed partial class MainWindow:Form
         serverBadge.Text=Host.Registry.IsPaused?"● Paused":"● Online";
         serverBadge.ForeColor=Host.Registry.IsPaused?Theme.WarningText:Theme.SuccessText;
         if(!Same(lastGitWorkspace,s.Workspace)){lastGitWorkspace=s.Workspace;gitBadge.Text="Git · refresh in Workspaces";}
-        status.Text=$"{s.Agents.Length} registered agents  ·  {s.Jobs.Count(j=>j.Status is "running" or "queued")} active jobs  ·  {Host.Universal.ActiveSessionCount} public keys  ·  {Host.Registry.TotalInvocations} calls";
+        if(DateTimeOffset.UtcNow>=statusUntil){status.ForeColor=Theme.Muted;status.Text=$"{s.Agents.Length} registered agents  ·  {s.Jobs.Count(j=>j.Status is "running" or "queued")} active jobs  ·  {Host.Universal.ActiveSessionCount} public keys  ·  {Host.Registry.TotalInvocations} calls";}
     }
     private string sidebarSignature="";
     private void UpdateSidebar(BoardAgent[] agents)
@@ -246,6 +287,17 @@ internal sealed partial class MainWindow:Form
         try{Host.Guard.SelectWorkspace(path);selectedRoomId=null;snapshot=Snapshot.Empty with{Workspace=path,Workspaces=Host.Config.TrustedWorkspaces.ToArray()};ApplySnapshot(snapshot);InvalidateSnapshot();SetStatus("Viewing "+path);}
         catch(Exception ex){SetStatus(ex.Message,true);}
     }
+    private async Task QuickShare(bool collaborative)
+    {
+        await RunAction(async()=>{
+            var ws=RequireWorkspace();
+            SetStatus("Preparing authenticated HTTPS invitation…");
+            var invitation=await Host.Universal.ShareAsync(ws,lifetime.Token,collaborative,snapshot.Room?.Name??"Engineering");
+            try{Clipboard.SetText(invitation.Instructions);}
+            catch{invitation.Access.Revoke();throw;}
+            SetStatus("Invitation copied. Paste privately into an HTTP-capable AI chat.");
+        });
+    }
     private void TogglePause()
     {
         if(host is null)return;Host.Registry.IsPaused=!Host.Registry.IsPaused;
@@ -254,7 +306,7 @@ internal sealed partial class MainWindow:Form
     }
     private void SetStatus(string text,bool error=false)
     {
-        if(IsDisposed)return;status.Text=text;status.ForeColor=error?Theme.Error:Theme.Muted;
+        if(IsDisposed)return;statusUntil=DateTimeOffset.UtcNow.AddSeconds(error?20:8);status.Text=text;status.ForeColor=error?Theme.ErrorText:Theme.Muted;
     }
     private async Task<bool> RunAction(Func<Task> action)
     {
@@ -296,6 +348,13 @@ internal sealed partial class MainWindow:Form
     private void RenderApproval()
     {
         var pending=Host.WorkspaceApprovals.Pending;
+        if(pending is null&&Host.WorkspaceApprovals.Blocked)
+        {
+            approvalId=null;approval.Visible=true;shell.RowStyles[1].Height=48;
+            approvalText.Text="Workspace requests paused after a declined or expired request.";
+            approveButton.Text="Re-enable requests";approveButton.Enabled=true;declineButton.Visible=false;return;
+        }
+        approveButton.Text="Review approval";declineButton.Visible=true;
         if(pending is null)
         {approvalId=null;approval.Visible=false;shell.RowStyles[1].Height=0;return;}
         approvalId=pending.Id;approval.Visible=true;shell.RowStyles[1].Height=48;
@@ -305,7 +364,11 @@ internal sealed partial class MainWindow:Form
     }
     private void ReviewApproval()
     {
-        if(host is null||Host.WorkspaceApprovals.Pending is not {} p)return;
+        if(host is null)return;
+        if(Host.WorkspaceApprovals.Pending is not {} p)
+        {
+            Host.WorkspaceApprovals.Rearm();RenderApproval();SetStatus("Workspace requests re-enabled; every addition still requires approval.");return;
+        }
         var text=p.Path+"\n\n"+p.Alias+"\n"+(p.Details??"Grant access only to this exact trusted folder.");
         if(Dialogs.Confirm(this,"Review "+p.Kind,text,"Approve exact request"))
         {

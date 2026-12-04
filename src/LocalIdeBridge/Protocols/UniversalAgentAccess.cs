@@ -21,6 +21,7 @@ public sealed class UniversalAgentAccess
     private sealed record Attachment(AgentBoardStore Store, BoardRoom Room, BoardAgent Agent, string Credential);
     private Attachment? _attachment;
     public bool Collaborative { get; }
+    public string RoomName {get;}
     public string? AgentId => Volatile.Read(ref _attachment)?.Agent.Id;
     public string? Username => Volatile.Read(ref _attachment)?.Agent.Name;
     public string? RoomId => Volatile.Read(ref _attachment)?.Room.Id;
@@ -113,20 +114,21 @@ public sealed class UniversalAgentAccess
     public CancellationToken Cancellation => _revoked.Token;
     public bool IsActive => !_revoked.IsCancellationRequested && DateTimeOffset.UtcNow < ExpiresUtc;
 
-    private UniversalAgentAccess(string workspace, string key, TimeSpan? lifetime, bool collaborative)
+    private UniversalAgentAccess(string workspace, string key, TimeSpan? lifetime, bool collaborative,string roomName="Engineering")
     {
         Workspace = WorkspaceGuard.NormalizeRoot(workspace);
         Collaborative = collaborative;
+        RoomName=roomName;
         _hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
         ExpiresUtc = lifetime is { } duration ? DateTimeOffset.UtcNow.Add(duration) : DateTimeOffset.MaxValue;
         if(lifetime is { } expiry) _revoked.CancelAfter(expiry);
     }
 
-    public static (UniversalAgentAccess Access, string Key) Create(string workspace, TimeSpan lifetime, bool collaborative = false)
+    public static (UniversalAgentAccess Access, string Key) Create(string workspace, TimeSpan lifetime, bool collaborative = false,string roomName="Engineering")
     {
         // Use the existing redaction prefix. Never persist or log the plaintext.
         string key = "lib_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        return (new UniversalAgentAccess(workspace, key, lifetime, collaborative), key);
+        return (new UniversalAgentAccess(workspace, key, lifetime, collaborative,roomName), key);
     }
 
     public bool Verify(string? key) => IsActive && key is { Length: 68 } &&
@@ -191,7 +193,7 @@ public sealed class UniversalAgentAccess
                 current.Store.Authenticate(current.Room, current.Agent.Id, current.Credential);
                 return Joined(current with {Agent=current.Store.Authenticate(current.Room,current.Agent.Id,current.Credential)});
             }
-            var room = board.GetOrCreateRoom("Engineering", Workspace);
+            var room = board.GetOrCreateRoom(RoomName, Workspace);
             if (inviteCode is not null && (resumeId is not null || resumeCredential is not null))
                 return ToolResult.Fail("invalid_arguments", "Use either inviteCode or resume identity and credential.");
             if ((resumeId is null) != (resumeCredential is null))

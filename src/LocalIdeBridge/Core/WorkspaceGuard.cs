@@ -29,7 +29,7 @@ public sealed class WorkspaceGuard : IDisposable
     {
         _paths = paths;
         _config = config;
-        if (!string.IsNullOrWhiteSpace(config.DefaultWorkspace) && Directory.Exists(config.DefaultWorkspace))
+        if (!string.IsNullOrWhiteSpace(config.DefaultWorkspace) && Directory.Exists(config.DefaultWorkspace) && config.TrustedWorkspaces.Any(w=>string.Equals(NormalizeRoot(w.Path),NormalizeRoot(config.DefaultWorkspace),PathComparison)))
         {
             _activeWorkspace = NormalizeRoot(config.DefaultWorkspace);
         }
@@ -156,6 +156,9 @@ public sealed class WorkspaceGuard : IDisposable
             (new DirectoryInfo(full).LinkTarget is not null ||
              (new DirectoryInfo(full).Attributes & FileAttributes.ReparsePoint) != 0))
             throw new WorkspaceViolationException("Workspace root cannot be a symbolic link/junction.");
+        for(var parent=OperatingSystem.IsWindows()?Directory.GetParent(full):null;parent is not null;parent=parent.Parent)
+            if(parent.Exists&&(parent.Attributes&FileAttributes.ReparsePoint)!=0)
+                throw new WorkspaceViolationException("Workspace ancestors cannot be symbolic links/junctions.");
         var root = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         if (string.Equals(full, root, PathComparison))
             throw new WorkspaceViolationException("Refusing to trust an entire filesystem/drive root.");

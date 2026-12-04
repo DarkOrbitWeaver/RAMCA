@@ -1,62 +1,66 @@
 # Desktop release qualification - 2026-12-04
 
-Status: qualified release candidate for the implemented trusted-project Windows x64 workflows. This is not a claim of universal provider compatibility or completion of every design-artboard detail.
+Status: qualified release candidate for the implemented trusted-project Windows x64 daily engineering workflows. Pixel-perfect artboard reproduction is not a release criterion.
 
 ## Evidence
 
 | Check | Result |
 | --- | --- |
-| Release test suite | 160 passed, 0 failed, 2 skipped (162 total) |
-| Separately executed opt-in real HTTPS Quick Tunnel test | Passed; temporary authenticated access, unauthorized rejection and revocation |
-| Combined distinct tests | 161 passed, 0 failed, 1 skipped |
-| Remaining skip | Windows symbolic-link creation privilege unavailable; junction confinement passed separately |
-| Concurrent collaboration fixture | 16 identities, 112 successful HTTP requests in 6.169 seconds during the full suite; isolated files, operation IDs and edit histories |
-| Native desktop publish | Successful, self-contained Windows x64 |
-| Smoke tests | Graphite, violet, mono and light each exited 0; all eight views rendered and real board/edit, approval and owner undo handlers exercised |
-
-The final publish differs from the full backend suite build only by the desktop idle refresh fallback adjustment. All four final smoke tests ran against that published executable.
+| Release test suite with RAMCA_QA_QUICK_TUNNEL=1 | 163 passed, 0 failed, 1 skipped (164 total) |
+| Real public HTTPS Quick Tunnel test | Passed in final suite |
+| Remaining skip | Windows symbolic-link creation privilege unavailable; junction confinement passes separately |
+| Concurrent collaboration fixture | Included in final suite: 16 identities and 112 authenticated requests |
+| Native desktop release publish | Successful, self-contained Windows x64 |
+| Expanded smoke tests | Graphite, violet, mono, light each exited 0 |
+| Actual first-run form | Explicit trust, workspace and preset saved; deferred trust removal and staged restart preferences checked |
+| Named collaboration | Private composer, approval/decline, file edit and owner undo; non-default-room invitations and identity resume |
+| Private tunnel configuration | Invalid values rejected, local credential persistence/replacement/disable verified with a non-executable fixture; no real private account used |
 
 Artifact: dist/ramca-desktop/RAMCA.exe
-Size: 164366274 bytes (approximately 156.75 MiB)
-SHA-256: 9C3A6991F18022663FC6DAD18555B009967B322D6F4B8C5EE60BD469997FEDBB
+Size: 164431298 bytes (approximately 156.81 MiB)
+SHA-256: F01EB76749456135E49FC42C49A75E4D52AD29B62E83C9C9511429BBBF743252
 
-### Short desktop resource samples
+### Short resource samples
 
-Each sample measured the fixture desktop for approximately five seconds after smoke operations. CPU is a percentage of one logical core, not total machine CPU. These short samples are not a long-duration idle or production workload benchmark.
+Measured after the isolated smoke operations, not a long-duration idle or production workload benchmark. CPU is a percentage of one logical core.
 
-| Preset | Working set (MiB) | Private bytes (MiB) | CPU (% one logical core) |
-| --- | ---: | ---: | ---: |
-| Graphite Blue | 105.8 | 32.0 | 7.51 |
-| Deep Violet | 105.2 | 31.8 | 7.17 |
-| Slate Mono | 101.4 | 31.4 | 1.25 |
-| Light | 101.5 | 31.7 | 0.31 |
+| Preset | Working set (MiB) | Private bytes (MiB) | CPU (% one logical core) | Sample |
+| --- | ---: | ---: | ---: | ---: |
+| Graphite Blue | 112.3 | 35.5 | 3.23 | 30.00 s |
+| Deep Violet | 108.0 | 34.3 | 4.69 | 5.00 s |
+| Slate Mono | 111.9 | 35.3 | 12.82 | 5.00 s |
+| Light | 111.9 | 35.1 | 12.50 | 5.00 s |
+
+The short samples include post-operation work. No near-zero idle CPU or memory-leak certification is claimed.
 
 ## Reproduce
 
 From the repository root on Windows with .NET 10 SDK:
 
-    dotnet test tests/LocalIdeBridge.Tests/LocalIdeBridge.Tests.csproj -c Release
     $env:RAMCA_QA_QUICK_TUNNEL = '1'
-    dotnet test tests/LocalIdeBridge.Tests/LocalIdeBridge.Tests.csproj -c Release --filter 'FullyQualifiedName~Real'
+    dotnet test tests/LocalIdeBridge.Tests/LocalIdeBridge.Tests.csproj -c Release
     Remove-Item Env:RAMCA_QA_QUICK_TUNNEL
     dotnet publish src/Ramca.Desktop/Ramca.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/ramca-desktop
     foreach ($preset in @('graphite','violet','mono','light')) {
+        $env:RAMCA_QA_IDLE_SECONDS = if ($preset -eq 'graphite') { '30' } else { '5' }
         $target = Join-Path (Get-Location) ("dist/qa-" + $preset + "-" + [guid]::NewGuid().ToString('N'))
         $proc = Start-Process -FilePath (Join-Path (Get-Location) 'dist/ramca-desktop/RAMCA.exe') -ArgumentList @('--smoke-test', ('"' + $target + '"'), $preset) -Wait -PassThru
         if ($proc.ExitCode -ne 0) { throw "Smoke failed: $preset" }
         Get-Content (Join-Path $target 'smoke-result.txt')
     }
+    Remove-Item Env:RAMCA_QA_IDLE_SECONDS
     Get-FileHash dist/ramca-desktop/RAMCA.exe -Algorithm SHA256
 
-The opt-in test creates a temporary public tunnel to a disposable fixture, not an existing user project. Smoke runs use new isolated portable homes. Generated binaries, fixture data and screenshots are intentionally not committed.
+The opt-in test creates a temporary public tunnel to disposable data. The smoke harness uses fresh isolated portable homes; generated executables, fixture data and screenshots are not committed.
 
 ## Remaining boundaries
 
-- Individual third-party AI chat providers have not all been exercised end-to-end. The real HTTPS transport is verified; provider ability to call it and stay active varies.
-- Native screenshots are produced by the smoke harness; full visual parity, interactive accessibility and every DPI/layout combination are not certified.
-- Theme presets persist and take effect on next launch. Immediate palette/font and all design settings are not implemented. Listener/resource controls require configuration and restart.
-- Task scope constrains file tools, not arbitrary trusted build/test executables. No OS-level sandbox or guarantee against a hostile external writer.
+- Private OpenAI account connectivity and individual third-party AI providers have not all been exercised end-to-end. The real public HTTPS transport is verified. Provider tool/network access and ability to keep working vary.
+- GUI smoke tests cover major workflows, not every interactive control, accessibility combination or DPI. Visual design is intentionally practical rather than exact.
+- Appearance applies on relaunch. Advanced TLS/bind-mode/custom-tunnel/executable policy settings remain in config. Restart preferences and trust removal are applied only on next desktop launch.
+- Direct-call output locators are bounded to the current host lifetime. More extensive historical search and filtering remain optional improvements.
+- Task scope constrains RAMCA file tools, not arbitrary trusted build/test executables. No OS-level sandbox or guarantee against a hostile external writer.
 - Undo supports verified compatible text changes, paired renames and inverse candidate proposals, not arbitrary semantic dependency analysis or whole-task atomic undo.
 - Review gates are project-wide and independent of submitting identity, not proof of all contributor provenance. Evidence remains agent-reported.
-- Candidate archival is explicit, only for verified integrated clean worktrees. No timer deletes unique work.
-- No long-duration performance soak, code-signing certification or installed upgrade test against the user's live data is claimed.
+- Candidate archival is explicit and conservative. No timer deletes unique work.
+- No long-duration soak, code-signing certification, or migration against the user's live state is claimed.

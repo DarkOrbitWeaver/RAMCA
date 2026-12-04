@@ -1,6 +1,7 @@
 using LocalIdeBridge.Core;
 using LocalIdeBridge.Storage;
 using LocalIdeBridge.Protocols;
+using LocalIdeBridge.Execution;
 
 namespace Ramca.Desktop;
 
@@ -83,14 +84,14 @@ internal sealed class PinsDialog:Form
 
 internal sealed class ConnectionDialog:Form
 {
-    private readonly WorkbenchHost host;private readonly string? workspace;
+    private readonly WorkbenchHost host;private readonly string? workspace;private readonly string roomName;
     private readonly Label state=Theme.Label("Choose a connection type.",true);
     private readonly FlowLayoutPanel actions=Theme.Flow(true);
     private readonly CancellationTokenSource cancel=new();
     private bool busy,closing;
-    internal ConnectionDialog(Form owner,WorkbenchHost host,string? workspace)
+    internal ConnectionDialog(Form owner,WorkbenchHost host,string? workspace,string roomName="Engineering")
     {
-        this.host=host;this.workspace=workspace;
+        this.host=host;this.workspace=workspace;this.roomName=roomName;
         Text="Connect an agent";Size=new Size(720,560);MinimumSize=new Size(560,480);StartPosition=FormStartPosition.CenterParent;
         BackColor=Theme.Base;ForeColor=Theme.Text;Font=Theme.Body;ShowInTaskbar=false;
         var rows=Theme.Rows(46,68,-1,55);rows.Padding=new Padding(18);Controls.Add(rows);
@@ -102,7 +103,10 @@ internal sealed class ConnectionDialog:Form
         Add("Solo invitation","Direct authorized workspace tools without named collaboration",()=>Share(false),false,workspace is not null);
         Add("Local MCP / HTTP instructions","Secret-free configuration and tool discovery instructions",()=>CopyLocal(),false,true);
         Add("Copy permanent owner key","Privileged credential for trusted local clients only",()=>CopyOwnerKey(),false,true);
-        Add("Private ChatGPT tunnel","Start the already configured private tunnel",()=>StartPrivate(),false,true);
+                Add("Private ChatGPT tunnel","Configure or start the optional OpenAI tunnel",()=>StartPrivate(),false,true);
+        Add("Copy local endpoint","Copy the actual bound MCP endpoint",()=>CopyEndpoint(),false,true);
+        Add("Rotate owner key","Invalidate existing keys and restart the configured private tunnel",()=>RotateOwnerKey(),false,true);
+        Add("Disable private tunnel","Stop and forget its local runtime configuration",()=>DisablePrivate(),false,true);
         Add("Revoke all public invitations","Stop universal access without closing the private ChatGPT tunnel",()=>Revoke(),false,true);
         var footer=Theme.Flow();footer.Controls.Add(state);rows.Controls.Add(footer,0,3);
         FormClosing+=(_,e)=>{if(busy){e.Cancel=true;closing=true;cancel.Cancel();state.Text="Cancelling setup…";}};
@@ -117,7 +121,7 @@ internal sealed class ConnectionDialog:Form
         if(workspace is null||busy)return;
         await Run(async()=>{
             state.Text="Preparing and verifying public HTTPS endpoint…";
-            var connection=await host.Universal.ShareAsync(workspace,cancel.Token,collaborative);
+            var connection=await host.Universal.ShareAsync(workspace,cancel.Token,collaborative,roomName);
             try{cancel.Token.ThrowIfCancellationRequested();Clipboard.SetText(connection.Instructions);}
             catch{connection.Access.Revoke();throw;}
             state.Text="Copied verified invitation. Paste into the AI chat.";
@@ -129,10 +133,51 @@ internal sealed class ConnectionDialog:Form
         if(!Dialogs.Confirm(this,"Copy privileged owner key?","This is the permanent RAMCA credential. It can authorize powerful operations and must never be shared with an untrusted agent.","Copy key"))return;
         try{Clipboard.SetText(host.Credentials.GetSecretForExplicitCopy());state.Text="Owner key copied privately.";}catch(Exception ex){state.Text=ex.Message;}
     }
-    private async void StartPrivate()=>await Run(async()=>{
-        bool ok=await host.Tunnel.StartChatGptIfConfiguredAsync(host.BoundLocalUrl,cancel.Token);
-        state.Text=ok?"Configured private tunnel started.":"Private tunnel is not configured or could not start.";
-    });
+    private void CopyEndpoint()
+    {
+        try{Clipboard.SetText(host.BoundLocalUrl.TrimEnd('/')+"/mcp");state.Text="Local MCP endpoint copied.";}
+        catch(Exception ex){state.Text=host.Credentials.Redact(ex.Message);}
+    }
+    private async void RotateOwnerKey()
+    {
+        if(busy||!Dialogs.Confirm(this,"Rotate owner key?","This invalidates old owner credentials and revokes all public invitations. Existing commands may finish. Reconnect clients with the new key.","Rotate key"))return;
+        await Run(async()=>{
+            await host.Universal.StopSharingAsync();
+            await Task.Run(()=>{host.Tunnel.Stop();host.Credentials.Rotate();});
+            state.Text="Owner key rotated. Old credentials are invalid.";
+            if(ChatGptTunnelSetup.IsConfigured(host.Paths))
+            {
+                if(await host.Tunnel.StartChatGptIfConfiguredAsync(host.BoundLocalUrl,cancel.Token))state.Text="Key rotated; private tunnel started again.";
+                else state.Text="Key rotated; private tunnel needs reconnecting.";
+            }
+        });
+    }
+    private async void DisablePrivate()
+    {
+        if(busy||!ChatGptTunnelSetup.IsConfigured(host.Paths)||!Dialogs.Confirm(this,"Disable private tunnel?","Stops the configured private tunnel and removes its saved runtime key. Public invitations are unaffected.","Disable"))return;
+        await Run(async()=>{await Task.Run(()=>{host.Tunnel.Stop();ChatGptTunnelSetup.Disable(host.Paths);});state.Text="Private tunnel configuration removed.";});
+    }
+    private async void StartPrivate()
+    {
+        if(busy)return;
+        if(!ChatGptTunnelSetup.IsConfigured(host.Paths))
+        {
+            using var dialog=new PrivateTunnelDialog();
+            if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+            var id=dialog.TunnelId;var key=dialog.RuntimeKey;dialog.ClearKey();
+            await Run(async()=>{
+                state.Text="Installing verified client and saving private configuration…";
+                await ChatGptTunnelSetup.ConfigureAsync(host.Paths,id,key,cancel.Token);
+                bool started=await host.Tunnel.StartChatGptIfConfiguredAsync(host.BoundLocalUrl,cancel.Token);
+                state.Text=started?"Private tunnel process started. Select the tunnel in ChatGPT.":"Configuration saved; tunnel could not start.";
+            });
+            return;
+        }
+        await Run(async()=>{
+            bool ok=await host.Tunnel.StartChatGptIfConfiguredAsync(host.BoundLocalUrl,cancel.Token);
+            state.Text=ok?"Configured private tunnel process started.":"Private tunnel is not configured or could not start.";
+        });
+    }
     private async void Revoke()
     {
         if(!Dialogs.Confirm(this,"Revoke universal access?","All public invitation keys will become invalid. Saved work remains.","Revoke"))return;

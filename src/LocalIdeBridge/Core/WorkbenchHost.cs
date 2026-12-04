@@ -50,22 +50,17 @@ public sealed class WorkbenchHost : IAsyncDisposable
     // An OS-managed exclusive file lease prevents concurrent hosts from modifying one portable state DB.
     private readonly FileStream _instanceLock;
 
+    public static FileStream AcquirePortableLease(PortablePaths paths)
+    {
+        paths.EnsureDirectories();
+        try{return new FileStream(Path.Combine(paths.DataDir,"host.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
+        catch(IOException ex){throw new InvalidOperationException("RAMCA is already running against this portable folder. Close that instance before changing offline settings.",ex);}
+    }
+
     public WorkbenchHost(PortablePaths paths, AppConfig? explicitConfig = null)
     {
-        Paths = paths;
-        Paths.EnsureDirectories();
-        // Acquire BEFORE cleanup, recovery, credential initialization, and logging.
-        // FileShare.None is released by the OS even if the process crashes.
-        try
-        {
-            _instanceLock = new FileStream(Path.Combine(Paths.DataDir, "host.lock"),
-                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        }
-        catch (IOException ex)
-        {
-            throw new InvalidOperationException(
-                "RAMCA is already running against this portable folder. Connect to its MCP/HTTP listener instead of starting another host.", ex);
-        }
+        Paths=paths;
+        _instanceLock=AcquirePortableLease(paths);
 
         try
         {

@@ -53,7 +53,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
         get { lock (_gate) return _sessions.Count(s => s.IsActive); }
     }
 
-    public async Task<UniversalConnection> ShareAsync(string workspace, CancellationToken ct = default, bool collaborative = false)
+    public async Task<UniversalConnection> ShareAsync(string workspace, CancellationToken ct = default, bool collaborative = false,string roomName="Engineering")
     {
         var root = _guard.ResolveTrustedWorkspace(workspace);
         CancellationToken sharingToken;
@@ -80,7 +80,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             {
                 var endpoint = await _tunnel.StartAsync(local, token, preferHttp2: attempt > 0);
                 _publicUrl = endpoint;
-                var (access, key) = Issue(root,collaborative);
+                var (access, key) = Issue(root,collaborative,roomName);
                 issued = access;
                 try
                 {
@@ -88,7 +88,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
                     token.ThrowIfCancellationRequested();
                     if (!_tunnel.IsRunning || !access.IsActive)
                         throw new IOException("Quick Tunnel ended during verification.");
-                    return new UniversalConnection(ConnectionInstructions.BuildUniversalInstructions(endpoint, root, key, access.ExpiresUtc, collaborative), access);
+                    return new UniversalConnection(ConnectionInstructions.BuildUniversalInstructions(endpoint, root, key, access.ExpiresUtc, collaborative)+(collaborative?"\nBoard room: "+access.RoomName+" (bound by the server).":""), access);
                 }
                 catch (IOException) when (attempt == 0 && !token.IsCancellationRequested)
                 {
@@ -121,7 +121,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
 
     // Local code only, not an HTTP endpoint. Also allows deterministic testing
     // without a third-party tunnel or exposing a real workspace to the internet.
-    public (UniversalAgentAccess Access, string Key) Issue(string workspace, bool collaborative = false)
+    public (UniversalAgentAccess Access, string Key) Issue(string workspace, bool collaborative = false,string roomName="Engineering")
     {
         var root = _guard.ResolveTrustedWorkspace(workspace);
         lock (_gate)
@@ -130,7 +130,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             _sessions.RemoveAll(s => !s.IsActive);
             if (_sessions.Count >= 16)
                 throw new InvalidOperationException("16 universal sessions are already active; press V to revoke them.");
-            var issued = UniversalAgentAccess.Create(root, TimeSpan.FromHours(12),collaborative);
+            var issued = UniversalAgentAccess.Create(root, TimeSpan.FromHours(12),collaborative,roomName);
             _sessions.Add(issued.Access);
             return issued;
         }

@@ -27,3 +27,7 @@ The owner must still approve the exact candidate commit locally. The review gate
 Workspace ownership, journal history, replay IDs and worktree routing are enforced by RAMCA tools. This is not an OS sandbox: trusted builds/tests can execute code and the owner/master credential remains privileged. Use trusted agents and projects. Never expose credentials. A worktree shares Git objects but still uses disk for checkout and build output. Up to 16 active candidates; creation checks at least 512 MiB free. Unique work is never automatically deleted. Interrupted creation/integration may need owner reconciliation.
 
 Compatible disjoint multi-hunk edits can be merged or selectively reversed using verified source versions; overlapping or ambiguous changes fail safely. RAMCA preserves displaced unexpected bytes during supported file replacements/deletions, but cannot guarantee atomic isolation from arbitrary external processes. Semantic dependency inference, whole-task atomic undo and automatic archival are outside the supported scope. Review gates are project-wide, not per-path. Both the CLI and native [WinForms desktop](DESKTOP.md) are available.
+
+### Desktop room selection
+
+Universal collaborative invitations and resume invitations are bound to the selected room and trusted workspace by the server. The same username in another room is a separate identity. Resume using an invitation issued for the original room and identity; a different room cannot redeem it. Owner revocation and credential rotation invalidate applicable attachments as described above.

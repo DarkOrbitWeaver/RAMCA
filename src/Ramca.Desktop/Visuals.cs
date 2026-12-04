@@ -210,7 +210,18 @@ internal sealed class DataList<T>:ListView
         this.fields=fields;Dock=DockStyle.Fill;View=View.Details;VirtualMode=true;FullRowSelect=true;
         MultiSelect=false;HideSelection=false;OwnerDraw=true;BorderStyle=BorderStyle.None;
         BackColor=Theme.Panel;ForeColor=Theme.Text;Font=Theme.Body;HeaderStyle=ColumnHeaderStyle.Nonclickable;
-        foreach(var c in columns)Columns.Add(c.Header,c.Width);
+                foreach(var c in columns)Columns.Add(c.Header,c.Width);
+        if(columns.Length>0)
+        {
+            int minimum=columns[^1].Width;
+            void FitLast()
+            {
+                var available=ClientSize.Width-Columns.Cast<ColumnHeader>().Take(Columns.Count-1).Sum(c=>c.Width);
+                var width=Math.Max(minimum,available-2);
+                if(Columns[^1].Width!=width)Columns[^1].Width=width;
+            }
+            SizeChanged+=(_,_)=>FitLast();HandleCreated+=(_,_)=>FitLast();
+        }
         RetrieveVirtualItem+=(_,e)=>e.Item=new ListViewItem(this.fields(rows[e.ItemIndex]));
         NativeAppearance.DarkControl(this);DrawColumnHeader+=(_,e)=>{using var brush=new SolidBrush(Theme.Raised);e.Graphics.FillRectangle(brush,e.Bounds);TextRenderer.DrawText(e.Graphics,e.Header?.Text??"",Theme.Small,Rectangle.Inflate(e.Bounds,-7,0),Theme.Muted,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);};
         DrawSubItem+=(_,e)=>{var sel=e.Item?.Selected==true;using var brush=new SolidBrush(sel?Theme.Selection:Theme.Panel);e.Graphics.FillRectangle(brush,e.Bounds);TextRenderer.DrawText(e.Graphics,e.SubItem?.Text??"",Theme.Body,Rectangle.Inflate(e.Bounds,-6,0),sel?Theme.AccentText:Theme.Text,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine);};

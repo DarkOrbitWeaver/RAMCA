@@ -10,6 +10,17 @@ From the repository root, with the .NET 10 SDK on Windows:
 
 Run dist/ramca-desktop/RAMCA.exe. For a separate portable home, use --home PATH. Close the existing host before migrating or sharing its state. Back up the portable directory before upgrading. The desktop project is built explicitly rather than adding a Windows-only project to the cross-platform host solution.
 
+## First launch and daily use
+
+On a fresh portable home, the native setup wizard asks for a project folder, workspace name, explicit trust, Git-push preference, appearance and listener port (0 for automatic). The optional Check tools dialog probes installed development tools and connection diagnostics without installing them. Existing configurations are retained. Setup and next-launch changes use the same exclusive portable-state lease as the host.
+
+- **Copy invite** or Ctrl+I creates and verifies an account-free collaborative HTTPS invitation for the selected workspace and room. Ctrl+Alt+I creates a solo invitation. Connect opens the additional connection controls.
+- Connect also configures the optional existing OpenAI private tunnel using its ID and masked runtime-key input, copies the actual bound MCP endpoint, rotates owner credentials, and disables the private profile. Public invitations need no OpenAI account.
+- Workspaces can be added, renamed, selected and made the next default. Remove trust schedules removal on the next desktop launch, after shutdown; it never deletes project data or history. Active candidates or pending edit recovery defer removal. Trust through another registered parent remains effective.
+- After a declined or expired workspace approval, use Re-enable requests. Every subsequent request still needs explicit approval.
+- Activity includes Jobs, Calls, Sessions, Git and Errors. New session and Steering note operate on the local default session, not a named agent's identity. Read output opens job logs and recent direct-call execution logs; direct-call locators are bounded in memory and are not restored on restart.
+- Settings includes host autonomy, appearance, diagnostics, and Listener and resources. Port, job/read limits, timeouts, log and request limits are staged in a separate next-launch record and applied under the exclusive portable lease. Changes never restart an active host. If startup fails, the desktop offers a recovery settings dialog.
+
 ## Implemented surfaces
 
 - Workspaces: trusted roots, selection and switching.
@@ -36,4 +47,4 @@ Repeat the smoke test with violet, mono and light, using a new directory each ti
 
 ## Scope
 
-This is a native release candidate for the supported workflow, not pixel-perfect implementation of every design artboard. Theme changes require relaunch; listener/resource changes require configuration and restart. Arbitrary semantic dependencies and whole-task atomic undo are not supported. Archival is explicit and refuses dirty or unique work. No OS-level sandbox, universal external-editor atomic compare-and-swap or cross-provider cancellation/wake guarantee is provided. Review independence is based on submitting identity, not complete code authorship provenance.
+This is a native release candidate for the supported daily engineering workflow. Pixel-perfect artboard reproduction is intentionally not a release gate. Theme changes require relaunch; listener/resource changes exposed in the desktop require relaunch; advanced TLS, custom tunnel and executable-policy settings remain configuration-file options. Arbitrary semantic dependencies and whole-task atomic undo are not supported. Archival is explicit and refuses dirty or unique work. No OS-level sandbox, universal external-editor atomic compare-and-swap or cross-provider cancellation/wake guarantee is provided. Review independence is based on submitting identity, not complete code authorship provenance.

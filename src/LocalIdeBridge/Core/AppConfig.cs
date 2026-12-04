@@ -143,6 +143,34 @@ public sealed class AppConfig
         }
     }
 
+    public void SaveSupervisorWorkspaceName(PortablePaths paths,string path,string alias)
+    {
+        if(string.IsNullOrWhiteSpace(alias)||alias.Length>80||alias.Any(char.IsControl))
+            throw new ArgumentException("Workspace name must be 1–80 characters.");
+        lock(_workspaceConfigLock)
+        {
+            var comparison=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
+            var full=WorkspaceGuard.NormalizeRoot(path);
+            if(!TrustedWorkspaces.Any(w=>string.Equals(WorkspaceGuard.NormalizeRoot(w.Path),full,comparison)))
+                throw new ArgumentException("Workspace is no longer trusted.");
+            var copy=JsonSerializer.Deserialize<AppConfig>(JsonSerializer.Serialize(this,JsonOptions),JsonOptions)!;
+            copy.AddTrustedWorkspace(full,alias);
+            copy.Save(paths);TrustedWorkspaces=copy.TrustedWorkspaces;
+        }
+    }
+    public void SaveSupervisorDefaultWorkspace(PortablePaths paths,string path)
+    {
+        lock(_workspaceConfigLock)
+        {
+            var comparison=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
+            var full=WorkspaceGuard.NormalizeRoot(path);
+            if(!TrustedWorkspaces.Any(w=>string.Equals(WorkspaceGuard.NormalizeRoot(w.Path),full,comparison)))
+                throw new ArgumentException("Workspace is no longer trusted.");
+            var copy=JsonSerializer.Deserialize<AppConfig>(JsonSerializer.Serialize(this,JsonOptions),JsonOptions)!;
+            copy.DefaultWorkspace=full;copy.Save(paths);DefaultWorkspace=full;
+        }
+    }
+
     public void Normalize()
     {
         SchemaVersion = CurrentSchemaVersion;

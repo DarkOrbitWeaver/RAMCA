@@ -42,7 +42,7 @@ Keep standard MCP discovery and compatible result mode until the active client h
 
 ## Native RAMCA desktop
 
-The Windows Forms release candidate includes the workspace, chat, team, tasks, changes, candidates, activity and settings screens over the same real host. It supports named-agent collaboration, task-scoped permissions, independent exact-commit reviews, owner-approved integration, selective undo and safe candidate archival. Build and run using [Desktop instructions](docs/DESKTOP.md). See [release qualification](docs/RELEASE_QUALIFICATION.md) for measured verification and explicit limitations. The existing terminal and protocol clients remain supported.
+The Windows Forms release candidate includes the workspace, chat, team, tasks, changes, candidates, activity and settings screens over the same real host. It supports named-agent collaboration, task-scoped permissions, independent exact-commit reviews, owner-approved integration, selective undo and safe candidate archival. Build and run using [Desktop instructions](docs/DESKTOP.md). See [release qualification](docs/RELEASE_QUALIFICATION.md) for measured verification and explicit limitations. The desktop now includes first-run setup, one-click room-bound invitations, private tunnel configuration, workspace and session management, staged resource settings and a dedicated errors view. The existing terminal and protocol clients remain supported.
 
 ## System Requirements
 

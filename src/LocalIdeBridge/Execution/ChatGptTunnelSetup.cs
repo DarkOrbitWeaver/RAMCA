@@ -98,33 +98,48 @@ public static class ChatGptTunnelSetup
             return 2;
         }
 
-        paths.EnsureDirectories();
-        var binary = FindBinary(paths);
-        if (binary is null)
-        {
-            Console.WriteLine("Downloading verified official tunnel-client for Windows x64...");
-            try { binary = InstallOfficialClientAsync(paths).GetAwaiter().GetResult(); }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"Could not install tunnel-client: {ex.Message}");
-                Console.Error.WriteLine("You can still extract the official Windows x64 ZIP into RAMCA/tools/tunnel-client/ and retry.");
-                return 2;
-            }
-        }
-
-        PortablePaths.AtomicWriteAllText(KeyFile(paths), key + Environment.NewLine);
-        try { RestrictToCurrentWindowsUser(KeyFile(paths)); }
-        catch
-        {
-            try { File.Delete(KeyFile(paths)); } catch { }
-            throw;
-        }
-        PortablePaths.AtomicWriteAllText(SettingsFile(paths),
-            JsonSerializer.Serialize(new Settings(tunnelId!)) + Environment.NewLine);
+        try { ConfigureAsync(paths,tunnelId!,key).GetAwaiter().GetResult(); }
+        catch(Exception ex){Console.Error.WriteLine("Private tunnel setup failed: "+ex.GetType().Name);return 2;}
         Console.WriteLine("Saved ChatGPT tunnel connection locally (API key not displayed).");
         Console.WriteLine("RAMCA will start its tunnel automatically on launch, or press C in the running RAMCA window.");
         Console.WriteLine("In ChatGPT: Add custom MCP > Tunnel > select your existing tunnel > No authentication.");
         return 0;
+    }
+
+    public static async Task ConfigureAsync(PortablePaths paths,string tunnelId,string key,CancellationToken ct=default)
+    {
+        if(!IsValidTunnelId(tunnelId))throw new ArgumentException("Invalid tunnel ID.");
+        if(!OperatingSystem.IsWindows())throw new PlatformNotSupportedException("Integrated private tunnel setup requires Windows.");
+        if(!key.StartsWith("sk-",StringComparison.Ordinal)||key.Length is <25 or >1024||key.Any(char.IsWhiteSpace))
+            throw new ArgumentException("Invalid runtime key format.");
+        paths.EnsureDirectories();
+        if(FindBinary(paths) is null)await InstallOfficialClientAsync(paths,ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        // Restrict the staged key before publishing it. Preserve the previous
+        // configuration on a failed save, without logging either credential.
+        var staged=KeyFile(paths)+"."+Guid.NewGuid().ToString("N")+".tmp";
+        var oldSettings=File.Exists(SettingsFile(paths))?File.ReadAllText(SettingsFile(paths)):null;
+        try
+        {
+            using(File.Create(staged)){}
+            RestrictToCurrentWindowsUser(staged);
+            File.WriteAllText(staged,key+Environment.NewLine);
+            PortablePaths.AtomicWriteAllText(SettingsFile(paths),JsonSerializer.Serialize(new Settings(tunnelId))+Environment.NewLine);
+            try{File.Move(staged,KeyFile(paths),overwrite:true);}
+            catch
+            {
+                if(oldSettings is null)File.Delete(SettingsFile(paths));
+                else PortablePaths.AtomicWriteAllText(SettingsFile(paths),oldSettings);
+                throw;
+            }
+        }
+        finally{if(File.Exists(staged))File.Delete(staged);}
+    }
+
+    public static void Disable(PortablePaths paths)
+    {
+        foreach(var file in new[]{SettingsFile(paths),KeyFile(paths),ProfileFile(paths)})
+            if(File.Exists(file))File.Delete(file);
     }
 
     /// <summary>

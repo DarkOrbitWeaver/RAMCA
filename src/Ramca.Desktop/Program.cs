@@ -14,7 +14,19 @@ internal static class Program
         try
         {
             var paths=new PortablePaths(home>=0 && home+1<args.Length ? args[home+1] : null);
-            Theme.ApplyPreset(AppConfig.Load(paths).DesktopTheme);
+            using(WorkbenchHost.AcquirePortableLease(paths))
+            {
+                var config=AppConfig.Load(paths);
+                RestartPreferences.Apply(paths,config);
+                if(WorkspaceRemoval.Apply(paths,config) is {} notice)MessageBox.Show(notice,"Workspace trust",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                Theme.ApplyPreset(config.DesktopTheme);
+                if(!config.SetupCompleted)
+                {
+                    using var setup=new SetupDialog(paths,config);
+                    if(setup.ShowDialog()!=DialogResult.OK)return 0;
+                    Theme.ApplyPreset(config.DesktopTheme);
+                }
+            }
             using var form=new MainWindow(paths);
             Application.Run(form);
             return form.ExitCode;

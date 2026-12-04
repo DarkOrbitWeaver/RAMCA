@@ -22,10 +22,35 @@ internal static class DesktopSmoke
         var ws=Path.Combine(paths.SandboxDir,"fixture");
         Directory.CreateDirectory(ws);
         File.WriteAllText(Path.Combine(ws,"sample.txt"),"Original\n");
-        var cfg=new AppConfig{SetupCompleted=true,DesktopTheme=preset};Theme.ApplyPreset(preset);
+        var cfg=new AppConfig{DesktopTheme=preset};Theme.ApplyPreset(preset);
         cfg.Connection.Port=0;cfg.Connection.ListenHost="127.0.0.1";
-        cfg.AddTrustedWorkspace(ws,"Fixture",true);cfg.Save(paths);
         var passed=new List<string>();
+        try
+        {
+            using(WorkbenchHost.AcquirePortableLease(paths))
+            {
+                using var setup=new SetupDialog(paths,cfg){ShowInTaskbar=false,StartPosition=FormStartPosition.Manual,Location=new Point(-16000,-16000)};
+                setup.Shown+=(_,_)=>setup.BeginInvoke(new Action(()=>setup.SmokeFinish(ws,"Fixture",preset)));
+                using var wizardTimeout=new System.Windows.Forms.Timer{Interval=10000};
+                wizardTimeout.Tick+=(_,_)=>{wizardTimeout.Stop();setup.Close();};
+                wizardTimeout.Start();
+                Require(setup.ShowDialog()==DialogResult.OK,"First-run wizard accepted the explicitly trusted fixture");
+                wizardTimeout.Stop();
+                var saved=AppConfig.Load(paths);
+                Require(saved.SetupCompleted&&saved.TrustedWorkspaces.Single().Path==ws&&saved.DesktopTheme==preset,"First-run settings persisted");
+                var extra=Path.Combine(paths.SandboxDir,"second-project");
+                Directory.CreateDirectory(extra);
+                saved.AddTrustedWorkspace(extra,"Second");saved.Save(paths);
+                WorkspaceRemoval.Toggle(paths,extra);
+                Require(WorkspaceRemoval.Apply(paths,saved) is null&&!saved.TrustedWorkspaces.Any(w=>w.Path==extra)&&Directory.Exists(extra),"Offline trust removal preserves files");
+                var staged=RestartPreferences.From(saved) with{Port=43170,Jobs=3};
+                staged.Save(paths);RestartPreferences.Apply(paths,saved);
+                Require(saved.Resources.MaxConcurrentJobs==3&&RestartPreferences.Load(paths) is null,"Next-launch settings applied and consumed");
+                saved.Connection.Port=0;saved.Save(paths);
+                passed.Add("First-run wizard, deferred trust removal and restart preferences verified.");
+            }
+        }
+        catch(Exception ex){File.WriteAllText(output,"FAIL setup: "+ex);return 1;}
         int code=1;
         using var form=new MainWindow(paths,true){ShowInTaskbar=false,StartPosition=FormStartPosition.Manual,Location=new Point(-16000,-16000)};
         using var timeout=new System.Windows.Forms.Timer{Interval=90000};
@@ -83,10 +108,23 @@ internal static class DesktopSmoke
                 await form.SmokeInspectAndUndo(edit["editId"]!.GetValue<string>());
                 Require(File.ReadAllText(Path.Combine(ws,"sample.txt"))=="Original\n","Owner undo restored verified snapshot");
                 passed.Add("Authenticated named edits, private reply, task, pin, and owner undo verified.");
+                var otherRoom=h.Board.GetOrCreateRoom("Research",ws);
+                var (_,researchKey)=h.Universal.Issue("Fixture",collaborative:true,roomName:otherRoom.Name);
+                using var research=Client(url,researchKey);
+                var joined=await Call(research,"agent_join",new{username="FIXTURE-LEAD"});
+                Require(h.Board.ListAgents(otherRoom,100).Any(x=>x.Name=="FIXTURE-LEAD"),"Room-pinned invitation");
+                var researchHistory=await Call(research,"board_sync",new{includeSnapshot=true});
+                Require(!researchHistory.ToJsonString().Contains("Verify the shared file."),"Room-specific messages isolated");
+                var invitation=h.Board.CreateOwnerInvitation(otherRoom,joined["agent"]!["id"]!.GetValue<string>(),"coordinator",1);
+                var (_,replacementKey)=h.Universal.Issue("Fixture",collaborative:true,roomName:otherRoom.Name);
+                using var replacement=Client(url,replacementKey);
+                var rejoined=await Call(replacement,"agent_join",new{username="FIXTURE-LEAD",inviteCode=invitation.Code});
+                Require(rejoined["agent"]!["id"]!.GetValue<string>()==joined["agent"]!["id"]!.GetValue<string>(),"Resume exact identity in selected room");
+                passed.Add("Room-bound invitations and non-default room resume verified.");
                 using(var process=Process.GetCurrentProcess())
                 {
                     process.Refresh();var cpu=process.TotalProcessorTime;var elapsed=Stopwatch.StartNew();
-                    await Task.Delay(5000);process.Refresh();
+                    await Task.Delay(int.TryParse(Environment.GetEnvironmentVariable("RAMCA_QA_IDLE_SECONDS"),out var idle)?Math.Clamp(idle,5,45)*1000:5000);process.Refresh();
                     var cpuSeconds=(process.TotalProcessorTime-cpu).TotalSeconds;
                     passed.Add($"Measured idle desktop: working set {process.WorkingSet64/1048576.0:F1} MiB, private bytes {process.PrivateMemorySize64/1048576.0:F1} MiB, CPU {100*cpuSeconds/elapsed.Elapsed.TotalSeconds:F2}% of one logical core over {elapsed.Elapsed.TotalSeconds:F2}s.");
                 }
