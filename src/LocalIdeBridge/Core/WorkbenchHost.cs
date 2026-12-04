@@ -151,7 +151,15 @@ public sealed class WorkbenchHost : IAsyncDisposable
                 Handler: (args, _, ct) => WorkspaceApprovals.RequestAsync(args.RequireString("path"), args.OptionalString("alias"), ct)
             ), advertise: false);
 
-            Candidates = new AgentCandidates(Paths,Config,Guard,Runner,WorkspaceApprovals,Credentials);
+            Candidates = new AgentCandidates(Paths,Config,Guard,Runner,WorkspaceApprovals,Credentials,()=>Registry.IsPaused);
+            Registry.Register(new ToolDefinition("agent_resume","collaboration",
+                "Retrieve a compact durable continuation snapshot: unread events, owned tasks, recent edits and jobs.",true,true,"None.",[],
+                (args,ctx,ct)=>Task.FromResult(UniversalAgentAccess.Current?.Resume(Database,Candidates)??ToolResult.Fail("authorization_required","Named agent required."))));
+            Registry.Register(new ToolDefinition("agent_policy","collaboration",
+                "Inspect effective capability restrictions; Director may set their own restriction layer for another agent using current revision. Owner restrictions cannot be removed.",false,true,"Versioned durable policy update.",
+                [new("targetAgentId","string","Agent to inspect or restrict."),new("expectedRevision","integer","Required for updates."),new("denied","array","Replacement Director deny groups; omit for read.",ItemsSchema:new System.Text.Json.Nodes.JsonObject{["type"]="string"})],
+                (args,ctx,ct)=>Task.FromResult(UniversalAgentAccess.Current?.Policy(args.OptionalString("targetAgentId"),args.OptionalLong("expectedRevision",-1),args["denied"] is null?null:args.OptionalStringList("denied").ToArray())??ToolResult.Fail("authorization_required","Named agent required."))));
+
             Registry.RegisterRange(Candidates.Tools());
             Registry.Register(new ToolDefinition(
                 Name:"agent_call",Category:"collaboration",

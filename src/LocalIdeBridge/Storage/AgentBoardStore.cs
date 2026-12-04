@@ -19,7 +19,7 @@ public sealed record BoardInvitation(string Code, DateTimeOffset ExpiresAt, stri
 /// Durable, paged coordination for independent AI clients. The board is not an inference
 /// process: messages are queued until an active agent reads and acknowledges them.
 /// </summary>
-public sealed class AgentBoardStore
+public sealed partial class AgentBoardStore
 {
     private readonly string _connectionString;
     private readonly CredentialStore _secrets;
@@ -101,6 +101,10 @@ public sealed class AgentBoardStore
                     last_seen_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_board_agents_room ON board_agents(room_id);
+                CREATE TABLE IF NOT EXISTS board_policies (
+                    agent_id TEXT PRIMARY KEY REFERENCES board_agents(id),
+                    revision INTEGER NOT NULL, owner_denied TEXT NOT NULL, director_denied TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS board_invites (
                     code_hash BLOB PRIMARY KEY,
                     room_id TEXT NOT NULL REFERENCES board_rooms(id),
@@ -225,6 +229,8 @@ public sealed class AgentBoardStore
         string? resumeId = null, string? credential = null)
     {
         name = Required(name, "Agent name", 64);
+        if(name.Equals("owner",StringComparison.OrdinalIgnoreCase)||name.Equals("you",StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Reserved supervisor username.");
         role = Required(role, "Agent role", 32);
         lock (_writes)
         {
@@ -376,6 +382,8 @@ public sealed class AgentBoardStore
         string name, string invitation)
     {
         name = Required(name, "Agent name", 64);
+        if(name.Equals("owner",StringComparison.OrdinalIgnoreCase)||name.Equals("you",StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Reserved supervisor username.");
         if (invitation.Length > 256 || invitation.Length == 0)
             throw new UnauthorizedAccessException("Invalid board invitation.");
 
@@ -502,7 +510,7 @@ public sealed class AgentBoardStore
             using var conn = Open();
             using var tx = conn.BeginTransaction();
             ValidateAgent(conn, tx, room.Id, agentId, credential);
-            if (!string.IsNullOrEmpty(targetId))
+            if (!string.IsNullOrEmpty(targetId) && targetId != "owner")
             {
                 using var target = Cmd(conn, tx, "SELECT COUNT(1) FROM board_agents WHERE room_id=$room AND id=$target;",
                     ("$room", room.Id), ("$target", targetId));
@@ -1017,6 +1025,21 @@ public sealed class AgentBoardStore
         string taskId, string action, long expectedRevision, string? evidence = null,
         string? assigneeId = null, int leaseMinutes = 15,
         string? title = null, string? details = null)
+        => ChangeTaskCore(room,agentId,credential,taskId,action,expectedRevision,evidence,assigneeId,leaseMinutes,title,details,false);
+
+    public BoardTask ChangeSupervisorTask(BoardRoom room,string taskId,string action,long expectedRevision,
+        string? evidence=null,string? assigneeId=null,int leaseMinutes=15,string? title=null,string? details=null)
+    {
+        if(action is not ("assign" or "reopen" or "revise" or "complete" or "block"))
+            throw new ArgumentException("Supervisor must not claim or adopt a task as an agent.");
+        if(action is "complete" or "block" && string.IsNullOrWhiteSpace(evidence))
+            throw new ArgumentException("Record verified evidence or the reason for blocking.");
+        return ChangeTaskCore(room,"owner","",taskId,action,expectedRevision,evidence,assigneeId,leaseMinutes,title,details,true);
+    }
+
+    private BoardTask ChangeTaskCore(BoardRoom room,string agentId,string credential,
+        string taskId,string action,long expectedRevision,string? evidence,string? assigneeId,int leaseMinutes,
+        string? title,string? details,bool supervisor)
     {
         if (expectedRevision < 1) throw new ArgumentException("expectedRevision must be positive.");
         if (action is not ("claim" or "renew" or "release" or "complete" or "block" or "reopen" or "assign" or "adopt" or "revise"))
@@ -1026,7 +1049,8 @@ public sealed class AgentBoardStore
         {
             using var conn = Open();
             using var tx = conn.BeginTransaction();
-            var agent = ValidateAgent(conn, tx, room.Id, agentId, credential);
+            var agent = supervisor?new BoardAgent("owner",room.Id,"Owner","coordinator",0,DateTimeOffset.UtcNow):
+                ValidateAgent(conn, tx, room.Id, agentId, credential);
             var current = ReadTaskById(conn, tx, room.Id, taskId);
             if (current.Revision != expectedRevision)
                 throw new InvalidOperationException("Task revision changed; sync before retrying.");

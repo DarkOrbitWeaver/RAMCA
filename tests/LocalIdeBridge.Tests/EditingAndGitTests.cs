@@ -213,14 +213,18 @@ public sealed class EditingAndGitTests
         {
             ["editId"] = destinationEditId
         });
-        Assert.True(undoDest.Success, undoDest.Summary);
-        Assert.False(File.Exists(destination));
+        Assert.False(undoDest.Success);
+        Assert.Equal("rename_pair_required", undoDest.ErrorCode);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(destination));
+        Assert.False(File.Exists(source));
 
-        var undoSource = await sb.Host.Registry.InvokeAsync("revert_edit", new JsonObject
+        var undoSource = await sb.Host.Registry.InvokeAsync("revert_rename", new JsonObject
         {
-            ["editId"] = sourceEditId
+            ["sourceEditId"] = sourceEditId,
+            ["destinationEditId"] = destinationEditId
         });
         Assert.True(undoSource.Success, undoSource.Summary);
+        Assert.False(File.Exists(destination));
         Assert.Equal(bytes, await File.ReadAllBytesAsync(source));
     }
 

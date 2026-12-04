@@ -1,0 +1,107 @@
+using System.Diagnostics;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+using LocalIdeBridge.Core;
+using LocalIdeBridge.Protocols;
+using LocalIdeBridge.Storage;
+
+namespace Ramca.Desktop;
+
+// Explicit opt-in, isolated home, loopback only. Never uses the live portable state.
+internal static class DesktopSmoke
+{
+    internal static int Run(string directory)
+    {
+        var root=Path.GetFullPath(directory);
+        if(Directory.Exists(root)||File.Exists(root))return 2;
+        Directory.CreateDirectory(root);
+        var output=Path.Combine(root,"smoke-result.txt");
+        var paths=new PortablePaths(root);
+        paths.EnsureDirectories();
+        var ws=Path.Combine(paths.SandboxDir,"fixture");
+        Directory.CreateDirectory(ws);
+        File.WriteAllText(Path.Combine(ws,"sample.txt"),"Original\n");
+        var cfg=new AppConfig{SetupCompleted=true};
+        cfg.Connection.Port=0;cfg.Connection.ListenHost="127.0.0.1";
+        cfg.AddTrustedWorkspace(ws,"Fixture",true);cfg.Save(paths);
+        var passed=new List<string>();
+        int code=1;
+        using var form=new MainWindow(paths,true){ShowInTaskbar=false,StartPosition=FormStartPosition.Manual,Location=new Point(-16000,-16000)};
+        using var timeout=new System.Windows.Forms.Timer{Interval=90000};
+        timeout.Tick+=(_,_)=>{timeout.Stop();File.WriteAllText(output,"TIMEOUT\n"+string.Join("\n",passed));form.Close();};
+        form.Shown+=async(_,_)=>{
+            try
+            {
+                var start=Stopwatch.StartNew();
+                while(!form.ReadyForSmoke&&start.Elapsed<TimeSpan.FromSeconds(15))await Task.Delay(100);
+                Require(form.ReadyForSmoke,"Host online");
+                var h=form.SmokeHost;passed.Add("Host started in isolated portable home.");
+                var url=await h.Universal.StartLocalAsync(default);
+                var (_,key)=h.Universal.Issue("Fixture",collaborative:true);
+                var (_,key2)=h.Universal.Issue("Fixture",collaborative:true);
+                using var client=Client(url,key);
+                using var second=Client(url,key2);
+                var a=await Call(client,"agent_join",new{username="FIXTURE-LEAD"});
+                var b=await Call(second,"agent_join",new{username="FIXTURE-WORKER"});
+                var room=h.Board.ListRooms(ws).Single();
+                var id=a["agent"]!["id"]!.GetValue<string>();
+                var message=h.Board.PostSupervisor(room,"Verify the shared file.",id);
+                var reply=await Call(client,"board_post",new{body="Private reply",targetAgentId="owner",requestId="reply"});
+                var inbox=await Call(client,"board_sync",new{includeSnapshot=true});
+                Require(inbox.ToJsonString().Contains("Verify the shared file."),"Owner message received");
+                var other=await Call(second,"board_sync",new{includeSnapshot=true});
+                Require(!other.ToJsonString().Contains("Private reply")&&!other.ToJsonString().Contains("Verify the shared file."),"Private messages isolated");
+                await Call(client,"board_ack",new{sequence=message.Sequence});
+                h.Board.CreateSupervisorTask(room,"Fixture task","Verify real application behavior",null);
+                h.Board.SaveSupervisorPin(room,"rule","Fixture pin","Do not touch real projects.");
+                var read=await Call(client,"read_file",new{path="sample.txt"});
+                var edit=await Call(client,"replace_range",new{path="sample.txt",startLine=1,endLine=1,newText="Changed",expectedSha256=read["sha256"]!.GetValue<string>()});
+                Require(File.ReadAllText(Path.Combine(ws,"sample.txt")).StartsWith("Changed"),"Agent edit");
+                await form.SmokeRefreshSnapshot();
+                form.SmokeSplit();
+                await form.SmokeSend(id,"Sent through actual desktop composer");
+                await form.SmokeRefreshSnapshot();
+                Require(form.SmokeHistory.Contains("Private reply")&&form.SmokeHistory.Contains("Sent through actual desktop composer"),"Private chat pane uses real messages");
+                Require((await Call(client,"board_sync",new{})).ToJsonString().Contains("Sent through actual desktop composer"),"UI message delivered via board");
+                var request=h.WorkspaceApprovals.RequestIntegrationAsync(ws,"fixture-candidate","Disposable approval test",default);
+                Require(h.WorkspaceApprovals.Pending is not null,"Approval pending");
+                form.SmokeApprove(false);
+                Require(!(await request).Success,"UI decline resolves request without permission");
+                var secondRequest=h.WorkspaceApprovals.RequestIntegrationAsync(ws,"fixture-candidate-2","Disposable approval test",default);
+                form.SmokeApprove(true);
+                Require((await secondRequest).Success,"UI approval resolves exact request");
+                passed.Add("Desktop composer, private history and approve/decline handlers verified.");
+                foreach(var page in new[]{"Workspaces","Chat","Team","Tasks","Changes","Candidates","Activity","Settings"})
+                {
+                    form.SmokeNavigate(page);await Task.Delay(100);
+                    using var bitmap=new Bitmap(form.ClientSize.Width,form.ClientSize.Height);
+                    form.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));
+                    bitmap.Save(Path.Combine(root,page+".png"),System.Drawing.Imaging.ImageFormat.Png);
+                    passed.Add("Rendered "+page+" from live fixture state.");
+                }
+                await form.SmokeInspectAndUndo(edit["editId"]!.GetValue<string>());
+                Require(File.ReadAllText(Path.Combine(ws,"sample.txt"))=="Original\n","Owner undo restored verified snapshot");
+                passed.Add("Authenticated named edits, private reply, task, pin, and owner undo verified.");
+                code=0;
+            }
+            catch(Exception ex){passed.Add("FAIL: "+ex.GetType().Name+": "+ex.Message+"\n"+ex.StackTrace);}
+            finally{File.WriteAllText(output,string.Join("\n",passed));timeout.Stop();form.Close();}
+        };
+        timeout.Start();Application.Run(form);
+        return code==0?form.ExitCode:code;
+    }
+    private static void Require(bool condition,string label){if(!condition)throw new InvalidOperationException(label);}
+    private static HttpClient Client(string url,string key)
+    {
+        var c=new HttpClient{BaseAddress=new Uri(url.TrimEnd('/')+"/"),Timeout=TimeSpan.FromSeconds(10)};
+        c.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",key);return c;
+    }
+    private static async Task<JsonNode> Call(HttpClient c,string tool,object args)
+    {
+        using var response=await c.PostAsJsonAsync("api/v1/tools/"+tool+"/invoke",args);
+        var json=JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+        Require(json["success"]?.GetValue<bool>()==true,tool+": "+json["summary"]?.ToString());
+        return json["data"]??new JsonObject();
+    }
+}

@@ -139,7 +139,7 @@ public sealed class PortablePaths
         return new string(buf[..len]);
     }
 
-    public static void AtomicWriteAllText(string targetPath, string content, System.Text.Encoding? encoding = null)
+    public static void AtomicWriteAllText(string targetPath, string content, System.Text.Encoding? encoding = null, string? expectedBeforeSha256 = null)
     {
         var dir = Path.GetDirectoryName(targetPath)
             ?? throw new InvalidOperationException($"Cannot determine parent directory for {targetPath}");
@@ -161,10 +161,7 @@ public sealed class PortablePaths
             }
             if (!OperatingSystem.IsWindows() && unixMode is not null)
                 File.SetUnixFileMode(tmpPath, unixMode.Value);
-            if (OperatingSystem.IsWindows() && File.Exists(targetPath))
-                File.Replace(tmpPath, targetPath, null);
-            else
-                File.Move(tmpPath, targetPath, overwrite: true);
+            PublishStaged(tmpPath,targetPath,expectedBeforeSha256);
         }
         finally
         {
@@ -179,7 +176,7 @@ public sealed class PortablePaths
     /// Caller checks the snapshot SHA-256; the target is replaced only after the
     /// temporary copy has been fully flushed to storage on the same volume.
     /// </summary>
-    public static void AtomicRestoreBackupFile(string backupPath, string targetPath)
+    public static void AtomicRestoreBackupFile(string backupPath, string targetPath, string? expectedBeforeSha256 = null)
     {
         var directory = Path.GetDirectoryName(targetPath) ?? throw new IOException("Missing target directory.");
         Directory.CreateDirectory(directory);
@@ -197,15 +194,46 @@ public sealed class PortablePaths
                 destination.Flush(flushToDisk: true);
             }
             if (!OperatingSystem.IsWindows() && unixMode is not null) File.SetUnixFileMode(temporary, unixMode.Value);
-            if (OperatingSystem.IsWindows() && File.Exists(targetPath))
-                File.Replace(temporary, targetPath, null);
-            else
-                File.Move(temporary, targetPath, overwrite: true);
+            PublishStaged(temporary,targetPath,expectedBeforeSha256);
         }
         finally
         {
             if (File.Exists(temporary))
                 try { File.Delete(temporary); } catch (IOException) { }
+        }
+    }
+
+    // Retry only transient Windows sharing/removal errors while staging still
+    // exists. Source writes revalidate the exact preimage after staging and
+    // before every retry. Never overwrite a newly appeared file on create.
+    private static void PublishStaged(string staged,string target,string? expectedBefore)
+    {
+        for(int attempt=0;;attempt++)
+        {
+            if(expectedBefore=="none")
+            {
+                File.Move(staged,target,overwrite:false);
+                return;
+            }
+            if(expectedBefore is not null)
+            {
+                if(!File.Exists(target))throw new IOException("Target disappeared before publication.");
+                using var input=new FileStream(target,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+                var actual=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(input));
+                if(!string.Equals(actual,expectedBefore,StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Target changed before publication; refusing stale replacement.");
+            }
+            try
+            {
+                if(OperatingSystem.IsWindows()&&File.Exists(target))
+                    File.Replace(staged,target,null);
+                else
+                    File.Move(staged,target,overwrite:expectedBefore is null||File.Exists(target));
+                return;
+            }
+            catch(IOException ex) when(OperatingSystem.IsWindows() && attempt<4 &&
+                (ex.HResult&0xffff) is 32 or 33 or 1175 && File.Exists(staged)&&File.Exists(target))
+            {Thread.Sleep(25*(attempt+1));}
         }
     }
 
@@ -225,10 +253,7 @@ public sealed class PortablePaths
                 stream.Flush(flushToDisk: true);
             }
             if (!OperatingSystem.IsWindows() && unixMode is not null) File.SetUnixFileMode(temporary, unixMode.Value);
-            if (OperatingSystem.IsWindows() && File.Exists(targetPath))
-                File.Replace(temporary, targetPath, null);
-            else
-                File.Move(temporary, targetPath, overwrite: true);
+            PublishStaged(temporary,targetPath,null);
         }
         finally
         {

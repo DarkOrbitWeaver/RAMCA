@@ -23,7 +23,23 @@ public sealed class AppConfig
     }
     public string? DefaultWorkspace { get; set; }
     public ConnectionSettings Connection { get; set; } = new();
-    public AutonomySettings Autonomy { get; set; } = new();
+    private AutonomySettings _autonomy = new();
+    public AutonomySettings Autonomy
+    {
+        get=>Volatile.Read(ref _autonomy);
+        set=>Volatile.Write(ref _autonomy,value);
+    }
+    public void SaveSupervisorAutonomy(PortablePaths paths,AutonomySettings settings)
+    {
+        if(settings.GitPushPolicy is not ("allow" or "deny"))throw new ArgumentException("Invalid Git push policy.");
+        lock(_workspaceConfigLock)
+        {
+            var copy=JsonSerializer.Deserialize<AppConfig>(JsonSerializer.Serialize(this,JsonOptions),JsonOptions)!;
+            copy.Autonomy=JsonSerializer.Deserialize<AutonomySettings>(JsonSerializer.Serialize(settings,JsonOptions),JsonOptions)!;
+            copy.Save(paths);
+            Autonomy=copy.Autonomy;
+        }
+    }
     public SecuritySettings Security { get; set; } = new();
     public RetentionSettings Retention { get; set; } = new();
     public ResourceSettings Resources { get; set; } = new();

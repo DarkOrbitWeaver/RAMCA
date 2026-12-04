@@ -1,0 +1,448 @@
+using System.Text.Json.Nodes;
+using LocalIdeBridge.Core;
+using LocalIdeBridge.Storage;
+using LocalIdeBridge.Protocols;
+
+namespace Ramca.Desktop;
+
+internal sealed partial class MainWindow
+{
+    private DataList<WorkspaceEntry>? workspaceList;
+    private DataList<BoardAgent>? teamList;
+    private DataList<BoardTask>? tasksList;
+    private DataList<EditJournalRecord>? editList;
+    private DataList<AgentCandidate>? candidateList;
+    private DataList<JobRecord>? jobList;
+    private DataList<ToolCallRecord>? callList;
+    private DataList<SessionRecord>? sessionList;
+    private DataList<GitCheckpointRecord>? checkpointList;
+    private RichTextBox? workspaceDetails,teamDetails,taskDetails,activityDetails,settingsDetails;
+    private DiffPane? editDiff,candidateDiff;
+    private TextBox? editFilter;
+    private Button? undoButton,reviewEditButton,candidateReviewButton,resumeButton,cancelJobButton,logMoreButton;
+    private string? selectedLog;
+    private int logNextLine=1;
+    private bool logHasMore;
+    private string? selectedEditId;
+    private string? selectedCandidateId;
+
+    private Control CreatePage(string name)=>name switch
+    {
+        "Workspaces"=>CreateWorkspaces(),
+        "Changes"=>CreateChanges(),
+        "Tasks"=>CreateTasks(),
+        "Candidates"=>CreateCandidates(),
+        "Activity"=>CreateActivity(),
+        "Team"=>CreateTeam(),
+        "Settings"=>CreateSettings(),
+        _=>throw new ArgumentException("Unknown page.")
+    };
+    private static TableLayoutPanel Page(string title,string subtitle,Control body,params Control[] actions)
+    {
+        var p=Theme.Rows(54,39,-1);
+        var labels=Theme.Flow(true);labels.Controls.Add(Theme.Label(title,false,Theme.Heading));labels.Controls.Add(Theme.Label(subtitle,true,Theme.Small));
+        labels.Dock=DockStyle.Fill;p.Controls.Add(labels,0,0);
+        var bar=Theme.Surface(Theme.Base);bar.AutoScroll=true;
+        var buttons=Theme.Flow();buttons.Dock=DockStyle.Top;foreach(var b in actions)buttons.Controls.Add(b);bar.Controls.Add(buttons);
+        p.Controls.Add(bar,0,1);p.Controls.Add(body,0,2);return p;
+    }
+    private static Control SplitView(Control list,Control detail,int width=440)
+    {
+        var s=Theme.Split(first:width);s.Panel1.Controls.Add(Theme.Wrap(list,6));s.Panel2.Controls.Add(Theme.Wrap(detail));return s;
+    }
+    private Control CreateWorkspaces()
+    {
+        workspaceList=new(w=>[w.Name,w.Path,Directory.Exists(w.Path)?"Available":"Missing"],("Workspace",150),("Path",320),("State",85));
+        workspaceDetails=Theme.Reader(true);workspaceDetails.Text="Choose a trusted workspace. Git information loads on request.";
+        workspaceList.SelectedIndexChanged+=(_,_)=>{if(workspaceList.Current is {} w)workspaceDetails.Text=w.Name+"\n"+w.Path+"\n\n"+(Same(w.Path,snapshot.Workspace)?"Currently viewed workspace.":"Select to change your view; agents remain pinned.");};
+        return Page("Workspaces","Trust and switch projects without moving connected agents.",SplitView(workspaceList,workspaceDetails,510),
+            Theme.Button("View workspace",()=>{if(workspaceList.Current is {} w)SelectWorkspace(w.Path);},"folder"),
+            Theme.Button("Git status",async()=>await RefreshGit(),"branch"),
+            Theme.Button("Add workspace",AddWorkspace,"plus",true));
+    }
+    private async void AddWorkspace()
+    {
+        if(host is null)return;
+        using var folder=new FolderBrowserDialog{Description="Choose the exact project folder to trust",UseDescriptionForTitle=true,ShowNewFolderButton=false};
+        if(folder.ShowDialog(this)!=DialogResult.OK)return;
+        var path=folder.SelectedPath;
+        var alias=Dialogs.Ask(this,"Trust workspace","Workspace name",Path.GetFileName(path),100);
+        if(alias is null||!Dialogs.Confirm(this,"Trust this folder?",path+"\n\nAuthorized agents may read and edit this project according to host policy.","Trust folder"))return;
+        await RunAction(async()=>{
+            await Task.Run(()=>Host.Guard.RegisterLiveWorkspace(path,alias));
+            Host.Guard.SelectWorkspace(path);selectedRoomId=null;SetStatus("Trusted "+alias);
+        });
+    }
+    private Task<bool> RefreshGit()=>RunAction(async()=>{
+        var ws=RequireWorkspace();
+        var r=await Invoke(ws,"git_status",new JsonObject{["recentCommits"]=5,["maxFiles"]=100});
+        var d=Data(r);workspaceDetails!.Text=d?.ToJsonString(AppConfig.JsonOptions)??r.Summary;
+        var branch=d?["branch"]?.ToString()??d?["branchLine"]?.ToString()??"inspected";
+        gitBadge.Text="Git · "+branch;SetStatus(r.Summary);
+    });
+    private Control CreateTeam()
+    {
+        teamList=new(a=>[a.Name,a.Role,a.LastSeenAt.ToLocalTime().ToString("g")],("Agent",185),("Role",110),("Last seen",145));
+        teamDetails=Theme.Reader();
+        teamList.SelectedIndexChanged+=(_,_)=>ShowAgent();
+        resumeButton=Theme.Button("Resume invitation",async()=>await ResumeAgent(),"connect");
+        return Page("Team","Durable identities and actual last activity; model labels are not proof of identity.",
+            SplitView(teamList,teamDetails),
+            Theme.Button("Message",()=>{if(teamList.Current is {} a){Navigate("Chat");primaryChat.SelectAgent(a.Id);}},"chat"),
+            resumeButton,Theme.Button("Permissions",async()=>await EditAgentPolicy(),"settings"),Theme.Button("Appoint Director",async()=>await AppointDirector(),"team"),Theme.Button("Revoke",async()=>await RevokeAgent(),"close"),Theme.Button("Invite agent",OpenConnections,"plus",true));
+    }
+    private void ShowAgent()
+    {
+        if(teamDetails is null)return;
+        var a=teamList?.Current;
+        resumeButton!.Enabled=a is not null&&snapshot.Room is not null;
+        if(a is null){teamDetails.Text="Select an agent to inspect its durable identity and assignments.";return;}
+        var jobs=snapshot.Jobs.Where(j=>j.SessionId==a.Id).ToArray();
+        teamDetails.Text=$"{a.Name}\n{a.Role.ToUpperInvariant()}\n\nAgent ID: {a.Id}\nAttachment generation: {a.Generation}\nLast seen: {a.LastSeenAt.ToLocalTime():g}\n\n"
+            +$"{jobs.Count(j=>j.Status is "running" or "queued")} active jobs\n"
+            +string.Join("\n",snapshot.Tasks.Where(t=>t.OwnerId==a.Id).Select(t=>t.Status+" · "+t.Title))
+            +"\n\nAuthority\n"+(a.Role=="coordinator"?"Coordinates tasks and can propose candidate integrations. Owner approval is required.":"Works within authenticated project capabilities.")
+            +"\n\nOwner and Director capability restrictions are enforced on named calls. Inspect Permissions to view and change the owner layer.\nA registered identity is not proof that its AI chat is currently active.";
+    }
+    private async Task EditAgentPolicy()
+    {
+        if(teamList?.Current is not {} a||snapshot.Room is not {} room)return;
+        await RunAction(async()=>{
+            var current=await Task.Run(()=>Host.Board.GetPolicy(a.Id));
+            using var dlg=new PolicyDialog(a,current);
+            if(dlg.ShowDialog(this)!=DialogResult.OK)return;
+            using var gate=await Host.Guard.AcquireWriteLockAsync(room.Workspace,lifetime.Token);
+            await Task.Run(()=>Host.Board.SetPolicy(room,a.Id,current.Revision,dlg.Denied));
+            SetStatus("Owner capability restrictions saved. Existing in-flight operations may finish.");
+        });
+    }
+    private async Task RevokeAgent()
+    {
+        if(teamList?.Current is not {} a||snapshot.Room is not {} room)return;
+        if(!Dialogs.Confirm(this,"Revoke "+a.Name,"Invalidates the current named attachment and resume credential. Public calls receive cancellation; existing work and assignments remain. Privileged owner keys are unaffected. Use a fresh resume invitation to reattach.","Revoke"))return;
+        await RunAction(async()=>{
+            await Task.Run(()=>{Host.Board.RevokeAgent(room,a.Id);Host.Universal.RevokeAgentSessions(a.Id);});
+            SetStatus("Named credentials revoked; unique work retained.");
+        });
+    }
+    private async Task AppointDirector()
+    {
+        if(teamList?.Current is not {} a||snapshot.Room is not {} room)return;
+        if(!Dialogs.Confirm(this,"Appoint Director",a.Name+" becomes the sole coordinator. Existing identities and work are preserved; outstanding resume invitations are invalidated.","Appoint"))return;
+        await RunAction(async()=>{
+            using var gate=await Host.Guard.AcquireWriteLockAsync(room.Workspace,lifetime.Token);
+            await Task.Run(()=>Host.Board.TransferDirector(room,a.Id));
+            SetStatus("Director appointed: "+a.Name);
+        });
+    }
+    private Control CreateTasks()
+    {
+        tasksList=new(t=>[t.Title,t.Status,t.OwnerId is null?"Unassigned":AgentName(t.OwnerId),t.Revision.ToString()],("Task",230),("Status",100),("Owner",130),("Rev",45));
+        taskDetails=Theme.Reader();tasksList.SelectedIndexChanged+=(_,_)=>ShowTask();
+        return Page("Tasks","Durable assignments, revisions and recorded evidence.",SplitView(tasksList,taskDetails,510),
+            Theme.Button("Manage task",async()=>await ManageTask(),"tasks"),Theme.Button("Pins",ShowPins,"tasks"),Theme.Button("Create task",NewTask,"plus",true));
+    }
+    private void ShowTask()
+    {
+        if(taskDetails is null)return;
+        var t=tasksList?.Current;
+        taskDetails.Text=t is null?"No task selected. Create a task or let the coordinator assign work.":$"{t.Title}\n\n{t.Details}\n\nState: {t.Status}\nOwner: {(t.OwnerId is null?"Unassigned":AgentName(t.OwnerId))}\nRevision: {t.Revision}\nLease until: {t.LeaseUntil?.ToLocalTime().ToString("g")??"None"}\nScope: {t.WorkArea??"Project"}\n\nReported evidence\n{t.Evidence??"No evidence recorded"}";
+    }
+    private async Task ManageTask()
+    {
+        if(tasksList?.Current is not {} task||snapshot.Room is not {} room)return;
+        using var dlg=new TaskManageDialog(task,snapshot.Agents);
+        if(dlg.ShowDialog(this)!=DialogResult.OK)return;
+        await RunAction(async()=>{
+            await Task.Run(()=>Host.Board.ChangeSupervisorTask(room,task.Id,dlg.Action,task.Revision,
+                dlg.Evidence,dlg.Assignee,dlg.Lease,dlg.Action=="revise"?dlg.TaskTitle:null,dlg.Action=="revise"?dlg.TaskDetails:null));
+            SetStatus("Task revision saved. Participants receive the board event.");
+        });
+    }
+    private async void NewTask()
+    {
+        if(host is null)return;
+        var values=Dialogs.Fields(this,"Create task",("Title","",180,false),("Details","",4000,true),("Work area (optional)","",240,false));
+        if(values is null)return;
+        await RunAction(async()=>{
+            var room=RequireRoom();
+            await Task.Run(()=>Host.Board.CreateSupervisorTask(room,values[0],values[1],values[2]));
+            SetStatus("Task saved. Agents can discover and claim it.");
+        });
+    }
+    private async void ShowPins()
+    {
+        if(host is null)return;
+        if(snapshot.Room is not {} room){SetStatus("Create a room first.",true);return;}
+        using var dlg=new PinsDialog(Host,room);
+        dlg.ShowDialog(this);InvalidateSnapshot();
+        await Task.CompletedTask;
+    }
+    private Control CreateChanges()
+    {
+        editList=new(e=>[e.RelativePath,AgentName(e.SessionId),e.Operation,e.Reverted?"Reverted":$"+{e.LinesAdded} / -{e.LinesRemoved}"],("File",240),("Agent",120),("Operation",120),("State",100));
+        editDiff=new DiffPane("Select a journal entry, then inspect the recorded before-state against the current file.");
+        editFilter=Theme.Input();editFilter.Dock=DockStyle.Top;editFilter.PlaceholderText="Filter file, agent or operation";
+        editFilter.TextChanged+=(_,_)=>UpdateEdits();
+        var left=Theme.Rows(30,-1);left.Controls.Add(editFilter,0,0);left.Controls.Add(editList,0,1);
+        editList.SelectedIndexChanged+=(_,_)=>{
+            if(editList.Current is {} e&&selectedEditId!=e.EditId){selectedEditId=e.EditId;editDiff.Clear(e.RelativePath+" · "+e.EditId+"\n"+RelativeCandidate(e.Workspace));}
+            UpdateEditActions();
+        };
+        reviewEditButton=Theme.Button("Inspect diff",async()=>await InspectEdit(),"changes");
+        undoButton=Theme.Button("Undo recorded edit",async()=>await UndoEdit(),"undo");
+        return Page("Changes","Attributed journal · original snapshot versus current file.",SplitView(left,editDiff,540),
+            reviewEditButton,undoButton);
+    }
+    private void UpdateEdits()
+    {
+        if(editList is null)return;
+        var f=editFilter?.Text??"";
+        editList.SetRows(snapshot.Edits.Where(e=>f.Length==0||($"{e.RelativePath} {AgentName(e.SessionId)} {e.Operation}").Contains(f,StringComparison.OrdinalIgnoreCase)).ToArray(),e=>e.EditId);
+        UpdateEditActions();
+    }
+    private void UpdateEditActions()
+    {
+        if(undoButton is null||reviewEditButton is null)return;
+        var e=editList?.Current;bool shared=e is not null&&Same(e.Workspace,snapshot.Workspace);
+        reviewEditButton.Enabled=shared;
+        undoButton.Enabled=shared&&e is {Reverted:false}&&(!e.Operation.StartsWith("rename_")||RenamePair(e) is not null);
+        undoButton.AccessibleDescription=undoButton.Enabled?"Uses backend version and backup verification.":"Select a live shared edit or a verified rename pair. Private candidate history is inspected by its owner.";
+    }
+    private (EditJournalRecord Source,EditJournalRecord Destination)? RenamePair(EditJournalRecord e)
+    {
+        if(!e.Operation.StartsWith("rename_"))return null;
+        var other=snapshot.Edits.Where(x=>x.EditId!=e.EditId&&x.SessionId==e.SessionId&&Same(x.Workspace,e.Workspace)&&x.CreatedAtUtc==e.CreatedAtUtc&&!x.Reverted&&
+            ((e.Operation=="rename_source"&&x.Operation=="rename_destination"&&e.BeforeSha256==x.AfterSha256)||(e.Operation=="rename_destination"&&x.Operation=="rename_source"&&x.BeforeSha256==e.AfterSha256))).Take(2).ToArray();
+        if(other.Length!=1)return null;return e.Operation=="rename_source"?(e,other[0]):(other[0],e);
+    }
+    private Task<bool> InspectEdit()=>RunAction(async()=>{
+        var e=editList?.Current??throw new InvalidOperationException("Select an edit.");
+        if(!Same(e.Workspace,RequireWorkspace()))throw new InvalidOperationException("Use the candidate owner to inspect private work.");
+        var result=await Invoke(e.Workspace,"inspect_diff",new JsonObject{["editId"]=e.EditId});
+        var d=Data(result);if(editList.Current?.EditId==e.EditId)editDiff!.ShowDiff(d?["diff"]?.ToString()??result.Summary,e.RelativePath+" · before vs current (not an exact undo preview)");
+    });
+    private async Task UndoEdit()
+    {
+        var e=editList?.Current;if(e is null||e.Reverted||!Same(e.Workspace,snapshot.Workspace))return;
+        var pair=RenamePair(e);
+        if(e.Operation.StartsWith("rename_")&&pair is null)return;
+        await RunAction(async()=>{
+            string? expected=null;
+            if(pair is null)
+            {
+                var preview=await Invoke(e.Workspace,"revert_edit",new JsonObject{["editId"]=e.EditId,["previewOnly"]=true});
+                var data=Data(preview);
+                expected=data?["currentSha256"]?.ToString()??throw new InvalidOperationException("No verified preview hash.");
+                var diff=data?["diff"]?.ToString()??"Binary or oversized content; exact checksums verified.";
+                if(!smoke&&!Dialogs.Confirm(this,"Verify reversal",e.RelativePath+"\nCurrent: "+expected+"\nRestore: "+data?["restoredSha256"]+"\n\n"+diff,"Undo verified edit"))return;
+            }
+            else if(!smoke&&!Dialogs.Confirm(this,"Reverse complete rename",pair.Value.Destination.RelativePath+" → "+pair.Value.Source.RelativePath+"\n\nBoth recorded paths and hashes must still match.","Undo rename"))return;
+            var result=pair is {} p?await Invoke(e.Workspace,"revert_rename",new JsonObject{["sourceEditId"]=p.Source.EditId,["destinationEditId"]=p.Destination.EditId},true):
+                await Invoke(e.Workspace,"revert_edit",new JsonObject{["editId"]=e.EditId,["expectedCurrentSha256"]=expected},true);
+            editDiff!.Clear(result.Summary);SetStatus(result.Summary);
+        });
+    }
+    internal async Task SmokeInspectAndUndo(string id)
+    {
+        Navigate("Changes");
+        var index=editList!.Rows.ToList().FindIndex(e=>e.EditId==id);
+        if(index<0)throw new InvalidOperationException("Journal edit missing from UI.");
+        editList.SelectedIndices.Clear();editList.SelectedIndices.Add(index);
+        if(!reviewEditButton!.Enabled||!undoButton!.Enabled)throw new InvalidOperationException("Edit actions unavailable.");
+        if(!await InspectEdit())throw new InvalidOperationException("Diff action failed.");
+        await UndoEdit();
+    }
+    private Control CreateCandidates()
+    {
+        candidateList=new(c=>[c.Title,c.Username,c.State,c.SubmittedCommit is {} sha?sha[..Math.Min(8,sha.Length)]:"—"],("Candidate",200),("Agent",130),("State",100),("Commit",90));
+        candidateDiff=new DiffPane("Private worktrees preserve unique work. Submitted candidates can be reviewed here.");
+        candidateList.SelectedIndexChanged+=(_,_)=>{
+            var c=candidateList.Current;candidateReviewButton!.Enabled=c?.SubmittedCommit is not null;
+            if(c is not null&&selectedCandidateId!=c.Id){selectedCandidateId=c.Id;candidateDiff.Clear($"{c.Title}\n{c.Username} · {c.State}\n\nBase: {c.BaseCommit}\nSubmitted: {c.SubmittedCommit??"Not submitted"}\n\nReported evidence (not independently verified):\n{c.Evidence??"None"}");}
+        };
+        candidateReviewButton=Theme.Button("Review submitted diff",async()=>await ReviewCandidate(),"changes",true);
+        return Page("Candidates","Independent worktrees · exact submitted revisions · local approval.",SplitView(candidateList,candidateDiff,470),
+            Theme.Button("Ask coordinator",async()=>await AskCoordinator(),"chat"),Theme.Button("Integrate",async()=>await IntegrateCandidate(),"branch"),candidateReviewButton);
+    }
+    private Task<bool> ReviewCandidate()=>RunAction(async()=>{
+        var c=candidateList?.Current??throw new InvalidOperationException("Select a candidate.");
+        var diff=await Task.Run(()=>Host.Candidates.ReviewForSupervisorAsync(c.Workspace,c.Id,lifetime.Token));
+        if(candidateList.Current?.Id==c.Id)candidateDiff!.ShowDiff(diff,c.Title+" · "+c.SubmittedCommit);
+    });
+    private async Task IntegrateCandidate()
+    {
+        var c=candidateList?.Current;
+        if(c is null||c.State!="submitted"||c.SubmittedCommit is null){SetStatus("Select a submitted candidate.",true);return;}
+        if(Host.Registry.IsPaused){SetStatus("Resume writes before requesting integration.",true);return;}
+        await RunAction(async()=>{
+            var result=await Host.Candidates.IntegrateForSupervisorAsync(c.Workspace,c.Id,lifetime.Token);
+            if(!result.Success)throw new InvalidOperationException(result.ErrorCode+": "+result.Summary);
+            SetStatus(result.Summary);
+        });
+    }
+    private async Task AskCoordinator()
+    {
+        var c=candidateList?.Current;var a=snapshot.Agents.FirstOrDefault(a=>a.Role=="coordinator");
+        if(c is null||a is null||snapshot.Room is null){SetStatus("Select a candidate and register a coordinator.",true);return;}
+        var msg=Dialogs.Ask(this,"Message coordinator","Review or integration instruction","Review candidate "+c.Id+" and report evidence before proposing integration.",4000,true);
+        if(msg is not null)await PostMessage(snapshot.Room,msg,a.Id);
+    }
+    private Control CreateActivity()
+    {
+        jobList=new(j=>[j.ToolName,j.Status,AgentName(j.SessionId),j.CreatedAtUtc.ToLocalTime().ToString("g")],("Job",170),("Status",90),("Agent",110),("Created",145));
+        callList=new(c=>[c.ToolName,c.Success?"OK":"Error",AgentName(c.SessionId),c.DurationMs+" ms"],("Tool",170),("Result",80),("Agent",110),("Duration",90));
+        sessionList=new(s=>[AgentName(s.Id),s.Status,s.ToolCallCount.ToString(),s.UpdatedAtUtc.ToLocalTime().ToString("g")],("Session",170),("State",100),("Calls",60),("Updated",150));
+        checkpointList=new(c=>[c.Label,c.Branch,c.CommitSha[..Math.Min(8,c.CommitSha.Length)]],("Checkpoint",190),("Branch",100),("Commit",110));
+        activityDetails=Theme.Reader(true);
+        var tabs=new TabControl{Dock=DockStyle.Fill,Font=Theme.Body,Appearance=TabAppearance.FlatButtons};
+        foreach(var (label,list) in new (string,Control)[]{("Jobs",jobList),("Calls",callList),("Sessions",sessionList),("Git",checkpointList)})
+        {var tab=new TabPage(label){BackColor=Theme.Panel,ForeColor=Theme.Text};tab.Controls.Add(list);tabs.TabPages.Add(tab);}
+        jobList.SelectedIndexChanged+=(_,_)=>ShowJob();
+        callList.SelectedIndexChanged+=(_,_)=>{if(callList.Current is {} c){selectedLog=null;activityDetails.Text=$"{c.ToolName}\n{c.Summary}\n\n{c.Workspace}\n{c.SessionId}\n{c.CreatedAtUtc:O}\n{c.ErrorCode}";UpdateJobActions();}};
+        sessionList.SelectedIndexChanged+=(_,_)=>{if(sessionList.Current is {} s)activityDetails.Text=$"{s.Id}\n{s.Workspace}\n{s.Status}\nCalls: {s.ToolCallCount}\nErrors: {s.ErrorCount}\n{s.SteeringNote}";};
+        checkpointList.SelectedIndexChanged+=(_,_)=>{if(checkpointList.Current is {} c)activityDetails.Text=$"{c.Label}\n{c.Workspace}\n{c.Branch}\n{c.CommitSha}\n{c.CreatedAtUtc:O}";};
+        tabs.SelectedIndexChanged+=(_,_)=>{selectedLog=null;UpdateJobActions();};
+        cancelJobButton=Theme.Button("Cancel job",async()=>await CancelJob(),"close");
+        logMoreButton=Theme.Button("Next log page",async()=>await NextLog(),"changes");
+        return Page("Activity","Bounded local execution history · real exit results and log pages.",SplitView(tabs,activityDetails,480),
+            Theme.Button("Read job log",async()=>await ReadJobLog(),"changes"),logMoreButton,cancelJobButton);
+    }
+    private void ShowJob()
+    {
+        if(activityDetails is null)return;
+        var j=jobList?.Current;
+        selectedLog=null;logHasMore=false;
+        activityDetails.Text=j is null?"Select a job or tool call.":$"{j.ToolName} · {j.Status}\n{j.Id}\n{j.Workspace}\n{j.CreatedAtUtc:O}\n\n{j.ErrorMessage}\n{j.LogExecId}";
+        UpdateJobActions();
+    }
+    private void UpdateJobActions()
+    {
+        if(cancelJobButton is not null)cancelJobButton.Enabled=jobList?.Current?.Status is "running" or "queued";
+        if(logMoreButton is not null)logMoreButton.Enabled=selectedLog is not null&&logHasMore;
+    }
+    private Task<bool> CancelJob()=>RunAction(async()=>{
+        var j=jobList?.Current??throw new InvalidOperationException("Select a job.");
+        bool sent=await Task.Run(()=>Host.Jobs.CancelJob(j.Id));SetStatus(sent?"Cancellation requested. Waiting for actual terminal state.":"Job is no longer active.");
+    });
+    private Task<bool> ReadJobLog()=>RunAction(async()=>{
+        var j=jobList?.Current??throw new InvalidOperationException("Select a job.");
+        var id=j.LogExecId??throw new InvalidOperationException("No execution log has been registered for this job.");
+        selectedLog=id;logNextLine=1;await LoadLogPage();
+    });
+    private Task<bool> NextLog()=>RunAction(LoadLogPage);
+    private async Task LoadLogPage()
+    {
+        var id=selectedLog??throw new InvalidOperationException("No selected log.");
+        var data=await Task.Run(()=>Host.Logs.ReadRange(id,logNextLine,150));
+        if(selectedLog!=id)return;
+        activityDetails!.Text=$"{id} · lines {data.StartLine}–{data.EndLine} of {data.TotalLines}\n\n"+data.Content;
+        logNextLine=data.EndLine+1;logHasMore=data.HasMore;UpdateJobActions();
+    }
+    private Control CreateSettings()
+    {
+        settingsDetails=Theme.Reader(true);
+        return Page("Settings","Owner configuration and actual capabilities. No hidden account or telemetry.",Theme.Wrap(settingsDetails),
+            Theme.Button("Edit autonomy",async()=>await EditAutonomy(),"settings"),Theme.Button("Copy config path",()=>Clipboard.SetText(paths.ConfigFile),"copy"),
+            Theme.Button("Copy tool catalog",CopyCatalog,"copy"),
+            Theme.Button("Connections",OpenConnections,"connect",true));
+    }
+    private async Task EditAutonomy()
+    {
+        using var dlg=new AutonomyDialog(Host.Config.Autonomy);
+        if(dlg.ShowDialog(this)!=DialogResult.OK)return;
+        await RunAction(async()=>{
+            await Task.Run(()=>Host.Config.SaveSupervisorAutonomy(paths,dlg.Result));
+            SetStatus("Host policy saved. New calls use the updated ceiling; running calls may finish.");
+        });
+    }
+    private void CopyCatalog()
+    {
+        if(host is null)return;
+        Clipboard.SetText(string.Join("\n",Host.Registry.All.Select(t=>t.Name+" · "+t.Description)));
+        SetStatus("Copied live tool catalog without credentials.");
+    }
+    private void UpdatePages()
+    {
+        if(host is null)return;
+        switch(page)
+        {
+            case "Workspaces":workspaceList?.SetRows(snapshot.Workspaces,w=>w.Path);break;
+            case "Team":teamList?.SetRows(snapshot.Agents,a=>a.Id);ShowAgent();break;
+            case "Tasks":tasksList?.SetRows(snapshot.Tasks,t=>t.Id);ShowTask();break;
+            case "Changes":UpdateEdits();break;
+            case "Candidates":candidateList?.SetRows(snapshot.Candidates,c=>c.Id);if(candidateReviewButton is not null)candidateReviewButton.Enabled=candidateList?.Current?.SubmittedCommit is not null;break;
+            case "Activity":
+                jobList?.SetRows(snapshot.Jobs,j=>j.Id);callList?.SetRows(snapshot.Calls,c=>c.Id.ToString());
+                sessionList?.SetRows(snapshot.Sessions,s=>s.Id);checkpointList?.SetRows(snapshot.Checkpoints,c=>c.Id);UpdateJobActions();break;
+            case "Settings":
+                if(settingsDetails is not null)
+                {
+                    var c=Host.Config;
+                    settingsDetails.Text=$"PORTABLE HOST\n{paths.RootDir}\n{Host.BoundLocalUrl}\n\nPOLICY (current host defaults)\nFile writes: {c.Autonomy.AllowFileWrites}\nDeletes: {c.Autonomy.AllowFileDeletes}\nCommands: {c.Autonomy.AllowCommands}\nShell: {c.Autonomy.AllowShellScripts}\nGit commits: {c.Autonomy.AllowGitCommits}\nGit push: {c.Autonomy.GitPushPolicy}\nBranch changes: {c.Autonomy.AllowGitBranchChanges}\n\nRESOURCES\nMax concurrent jobs: {c.Resources.MaxConcurrentJobs}\nParallel reads: {c.Resources.MaxParallelReadSteps}\nLog retention: {c.Retention.MaxLogAgeDays} days\nMax single log bytes: {c.Retention.MaxSingleLogBytes}\n\nTRANSPORT\nRegistered tools: {Host.Registry.All.Count}\nUniversal sessions: {Host.Universal.ActiveSessionCount}\nPrivate tunnel running: {Host.Tunnel.IsRunning}\n\nEdit autonomy here; listener and scheduler sizing settings require a restart and remain editable in config.json while stopped. Named collaboration has additional enforced restrictions; arbitrary shell commands and direct shared Git mutations are denied.\nDirector restrictions and owner ceilings are available in Team.";
+                }break;
+        }
+    }
+    private void OpenConnections()
+    {
+        if(host is null||closing)return;
+        using var dlg=new ConnectionDialog(this,Host,snapshot.Workspace);
+        dlg.ShowDialog(this);InvalidateSnapshot();
+    }
+    private async Task ResumeAgent()
+    {
+        if(teamList?.Current is not {} a||snapshot.Room is not {} room)return;
+        if(!Dialogs.Confirm(this,"Resume "+a.Name,"A fresh invitation can reattach this durable identity. Redemption rotates its old board credential.","Copy resume invitation"))return;
+        await RunAction(async()=>{
+            if(room.Name!="Engineering")
+            {
+                var invite=await Task.Run(()=>Host.Board.CreateOwnerInvitation(room,a.Id,a.Role,1));
+                Clipboard.SetText(Host.Instructions.BuildAgentInstructions()+"\nResume with board_join: room="+room.Id+", name="+a.Name+", inviteCode="+invite.Code+". Then use agent_call with the returned credential.");
+            }
+            else
+            {
+                var conn=await Host.Universal.ShareAsync(room.Workspace,lifetime.Token,collaborative:true);
+                try
+                {
+                    var invite=await Task.Run(()=>Host.Board.CreateOwnerInvitation(room,a.Id,a.Role,1));
+                    Clipboard.SetText(conn.Instructions+"\nIMPORTANT: Resume existing username "+a.Name+" using agent_join with inviteCode="+invite.Code+". Do not register a new identity.");
+                }catch{conn.Access.Revoke();throw;}
+            }
+            SetStatus("Private replacement invitation copied. Prior attachment remains valid until redemption.");
+        });
+    }
+}
+
+internal sealed class DiffPane:UserControl
+{
+    private readonly RichTextBox unified=Theme.Reader(true),before=Theme.Reader(true),after=Theme.Reader(true);
+    private readonly Label title=Theme.Label("",true,Theme.Small);
+    private readonly SplitContainer split=Theme.Split(first:300);
+    private readonly Panel canvas=Theme.Surface();
+    private string diff="";
+    internal DiffPane(string initial)
+    {
+        Dock=DockStyle.Fill;BackColor=Theme.Panel;
+        var rows=Theme.Rows(38,-1);var toolbar=Theme.Flow();
+        toolbar.Controls.Add(Theme.Button("Unified",()=>Mode(false),"changes"));toolbar.Controls.Add(Theme.Button("Split",()=>Mode(true),"split"));
+        toolbar.Controls.Add(Theme.Button("Copy",()=>{if(diff.Length>0)Clipboard.SetText(diff);},"copy"));toolbar.Controls.Add(title);
+        rows.Controls.Add(toolbar,0,0);rows.Controls.Add(canvas,0,1);Controls.Add(rows);
+        split.Panel1.Controls.Add(before);split.Panel2.Controls.Add(after);canvas.Controls.Add(split);canvas.Controls.Add(unified);Mode(false);Clear(initial);
+    }
+    internal void Clear(string message){diff="";title.Text="";unified.Text=message;before.Clear();after.Clear();Mode(false);}
+    internal void ShowDiff(string text,string heading)
+    {
+        bool truncated=text.Length>100000;diff=truncated?text[..100000]:text;
+        title.Text=truncated?"Display limited to 100,000 characters":heading;
+        Theme.WriteDiff(unified,diff);
+        var l=new List<string>();var r=new List<string>();
+        foreach(var line in diff.Split('\n'))
+        {
+            if(line.StartsWith("-")&&!line.StartsWith("---")){l.Add(line);r.Add("");}
+            else if(line.StartsWith("+")&&!line.StartsWith("+++")){l.Add("");r.Add(line);}
+            else{l.Add(line);r.Add(line);}
+        }
+        Theme.WriteDiff(before,string.Join("\n",l));Theme.WriteDiff(after,string.Join("\n",r));
+    }
+    private void Mode(bool side){split.Visible=side;unified.Visible=!side;if(side)split.BringToFront();else unified.BringToFront();}
+}

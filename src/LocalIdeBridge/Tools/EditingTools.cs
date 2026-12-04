@@ -256,7 +256,7 @@ public static partial class EditingTools
                 var transactionResult = CommitSingleFileEdit(paths, guard, db, ctx.SessionId, ws, rel, full,
                     editId, existed ? "overwrite_file" : "create_file", beforeSha, afterSha,
                     backupPath, existed, newLineCount, oldLineCount,
-                    () => PortablePaths.AtomicWriteAllText(full, normalized, encoding));
+                    () => PortablePaths.AtomicWriteAllText(full, normalized, encoding,beforeSha));
                 if (transactionResult is not null) return Task.FromResult(transactionResult);
 
                 onFileMutated?.Invoke(full);
@@ -353,7 +353,7 @@ public static partial class EditingTools
                 var added = replacementLines.Length;
                 var transactionResult = CommitSingleFileEdit(paths, guard, db, ctx.SessionId, ws, rel, full,
                     editId, "replace_range", current.Sha256, afterSha, backupPath, true, added, removed,
-                    () => PortablePaths.AtomicWriteAllText(full, joined, current.Encoding));
+                    () => PortablePaths.AtomicWriteAllText(full, joined, current.Encoding,current.Sha256));
                 if (transactionResult is not null) return Task.FromResult(transactionResult);
 
                 onFileMutated?.Invoke(full);
@@ -556,7 +556,7 @@ public static partial class EditingTools
                         if (item.Op == "patch_delete")
                             File.Delete(item.FullPath);
                         else
-                            PortablePaths.AtomicWriteAllText(item.FullPath, item.NewContent!, item.Enc);
+                            PortablePaths.AtomicWriteAllText(item.FullPath, item.NewContent!, item.Enc,t.BeforeHash);
                         var afterSha = File.Exists(item.FullPath) ? ComputeFileSha256(item.FullPath) : "deleted";
                         if (!string.Equals(afterSha, t.AfterHash, StringComparison.OrdinalIgnoreCase))
                             throw new IOException($"Post-write checksum mismatch for '{item.RelPath}'.");
@@ -1130,7 +1130,9 @@ public static partial class EditingTools
             SideEffects: "Restores pre-edit file bytes (or removes a newly created file) and records a reversible undo transaction.",
             Parameters:
             [
-                new("editId", "string", "Recorded edit to undo, within the currently selected workspace.", Required: true)
+                new("editId", "string", "Recorded edit to undo, within the currently selected workspace.", Required: true),
+                new("previewOnly","boolean","Compute and verify the exact reversal without modifying files.",Default:false),
+                new("expectedCurrentSha256","string","Current hash from a reversal preview, or none for a missing file.")
             ],
             Handler: (args, ctx, _) =>
             {
@@ -1138,6 +1140,8 @@ public static partial class EditingTools
                 var edit = db.GetEdit(editId) ?? throw new KeyNotFoundException($"Edit '{editId}' not found.");
                 if (edit.Reverted)
                     return Task.FromResult(ToolResult.Fail("already_reverted", $"Edit '{editId}' has already been reverted."));
+                if(edit.Operation is "rename_source" or "rename_destination")
+                    return Task.FromResult(ToolResult.Fail("rename_pair_required","Reverse the complete rename with revert_rename, not one half."));
 
                 var ws = guard.RequireActiveWorkspace();
                 if (!string.Equals(WorkspaceGuard.NormalizeRoot(ws), WorkspaceGuard.NormalizeRoot(edit.Workspace),
@@ -1163,7 +1167,7 @@ public static partial class EditingTools
                     {
                         // Only ordinary text replacements can be selectively undone.
                         // Renames, creations and deletions still require exact state.
-                        if (UniversalAgentAccess.Current?.Collaborative != true || !edit.ExistedBefore ||
+                        if (UniversalAgentAccess.Current is {Collaborative:false} || !edit.ExistedBefore ||
                             edit.Operation is not ("replace_range" or "apply_patch" or "overwrite_file" or "revert_edit") ||
                             FindVerifiedPreimage(paths,db,ws,edit.RelativePath,edit.AfterSha256) is not { } postimage)
                             return Task.FromResult(ToolResult.Fail("conflict",
@@ -1194,11 +1198,30 @@ public static partial class EditingTools
 
                 // Undo is another mutation. First save its own postimage and manifest;
                 // never delete/rewrite directly and then attempt to mark it reverted.
-                var undoId = NewEditId();
                 var currentHash = actualHash;
                 var restoredHash = mergedUndo is not null
                     ? Convert.ToHexStringLower(SHA256.HashData(EncodeText(mergedUndo,mergedEncoding!)))
                     : edit.ExistedBefore ? edit.BeforeSha256 : "deleted";
+                if(args.OptionalString("expectedCurrentSha256") is {} expected &&
+                    !string.Equals(expected,currentHash,StringComparison.OrdinalIgnoreCase))
+                    return Task.FromResult(ToolResult.Fail("stale_preview","File changed after the preview. Preview again."));
+                if(args.OptionalBool("previewOnly",false))
+                {
+                    string? diff=null;
+                    try
+                    {
+                        var before=existsNow?LoadTextFile(full).Lines:[];
+                        var after=mergedUndo is not null?SplitLinesNoEnding(mergedUndo):
+                            originalSnapshot is not null?LoadTextFile(originalSnapshot).Lines:[];
+                        diff=BuildCompactUnifiedDiff(edit.RelativePath,before,after,24000);
+                    }
+                    catch(Exception ex) when(ex is IOException or InvalidOperationException or DecoderFallbackException){}
+                    return Task.FromResult(ToolResult.Ok("Verified reversal preview; no files changed.",new{
+                        editId,path=edit.RelativePath,currentSha256=currentHash,restoredSha256=restoredHash,
+                        selective=mergedUndo is not null,diff,previewOnly=true,
+                        note="Revalidate currentSha256 when applying. Diff is bounded; hashes identify exact bytes."}));
+                }
+                var undoId = NewEditId();
                 var undoBackup = existsNow ? SaveBackupBytes(paths, ctx.SessionId, undoId, full) : null;
                 var restoredSnapshot = originalSnapshot;
                 var transactionResult = CommitSingleFileEdit(paths, guard, db, ctx.SessionId, ws,
@@ -1207,11 +1230,11 @@ public static partial class EditingTools
                     () =>
                     {
                         if (mergedUndo is not null)
-                            PortablePaths.AtomicWriteAllText(full,mergedUndo,mergedEncoding!);
+                            PortablePaths.AtomicWriteAllText(full,mergedUndo,mergedEncoding!,currentHash);
                         else if (restoredSnapshot is null)
                             File.Delete(full);
                         else
-                            PortablePaths.AtomicRestoreBackupFile(restoredSnapshot, full);
+                            PortablePaths.AtomicRestoreBackupFile(restoredSnapshot, full,currentHash);
                     }, revertOriginalEditId: editId);
                 if (transactionResult is not null)
                     return Task.FromResult(transactionResult);

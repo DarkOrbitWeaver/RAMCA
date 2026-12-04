@@ -111,13 +111,13 @@ public sealed class CandidateTests
         Assert.False((await denied)["success"]!.GetValue<bool>());
         Assert.Equal(main,await Git(sb.WorkspaceDir,"rev-parse","HEAD"));
 
-        var approved=Call(a,"candidate_integrate",new{candidateId=combo});
+        var approved=sb.Host.Candidates.IntegrateForSupervisorAsync(sb.WorkspaceDir,combo);
         deadline=DateTime.UtcNow.AddSeconds(10);
         while(sb.Host.WorkspaceApprovals.Pending is null&&DateTime.UtcNow<deadline&&!approved.IsCompleted)await Task.Delay(20);
         pending=sb.Host.WorkspaceApprovals.Pending;
         Assert.NotNull(pending);
         Assert.True(sb.Host.WorkspaceApprovals.Decide(pending.Id,true));
-        Ok(await approved);
+        Assert.True((await approved).Success);
         Assert.Equal(target,await Git(sb.WorkspaceDir,"rev-parse","HEAD"));
         Assert.Equal("main",await Git(sb.WorkspaceDir,"branch","--show-current"));
         Assert.Equal("first\n",File.ReadAllText(Path.Combine(sb.WorkspaceDir,"seed.txt")));

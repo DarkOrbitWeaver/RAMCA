@@ -182,7 +182,7 @@ public static class AgentBoardTools
                 new("kind", "string", "message | steering | blocker | decision | review_request | status.", Default: "message"),
                 new("body", "string", "Short durable message, up to 4000 characters.", Required: true),
                 new("requestId", "string", "Stable unique ID retained for retry; do not regenerate on uncertain success.", Required: true),
-                new("targetAgentId", "string", "Optional direct recipient. Only sender, recipient and local owner see the message.")
+                new("targetAgentId", "string", "Optional direct recipient agent ID, or owner for a private reply to the local supervisor. Only participants and local owner see the message.")
             ],
             Handler: (args, _, _) =>
             {

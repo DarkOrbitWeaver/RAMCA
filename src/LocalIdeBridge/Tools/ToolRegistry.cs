@@ -214,7 +214,7 @@ public sealed class ToolRegistry
             string.Equals(args.OptionalString("mode", "build"), "roslyn", StringComparison.OrdinalIgnoreCase);
         var boardRead = (tool.Name == "board_task" || tool.Name == "board_pin") &&
             string.Equals(args.OptionalString("action"), "list", StringComparison.OrdinalIgnoreCase);
-        var effectiveReadOnly = tool.IsReadOnly || diagnosticRoslyn || boardRead;
+        var effectiveReadOnly = tool.IsReadOnly || diagnosticRoslyn || boardRead || tool.Name=="agent_policy" && args["denied"] is null;
         if (_isPaused && !effectiveReadOnly &&
             tool.Name is not ("job_cancel" or "workflow_cancel" or "revert_edit"))
         {
@@ -266,7 +266,7 @@ public sealed class ToolRegistry
                 workspace is not null &&
                 (tool.Category is "editing" or "git" or "build" or "execution" or "test" ||
                  tool.Name.Equals("compiler_diagnostics", StringComparison.OrdinalIgnoreCase) ||
-                 tool.Name is "board_join" or "board_task" or "agent_join" or "candidate_create" or "candidate_submit" or "candidate_integrate" or "candidate_reconcile");
+                 tool.Name is "board_join" or "board_task" or "agent_join" or "candidate_create" or "candidate_submit" or "candidate_integrate" or "candidate_reconcile" or "agent_policy");
 
             if (needsWriteLock)
             {

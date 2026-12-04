@@ -24,7 +24,47 @@ public sealed class UniversalAgentAccess
     public string? AgentId => Volatile.Read(ref _attachment)?.Agent.Id;
     public string? Username => Volatile.Read(ref _attachment)?.Agent.Name;
     public string? RoomId => Volatile.Read(ref _attachment)?.Room.Id;
-    public bool IsCoordinator => Volatile.Read(ref _attachment)?.Agent.Role=="coordinator";
+    public bool IsCoordinator
+    {
+        get
+        {
+            var a=Volatile.Read(ref _attachment);
+            return a is not null && a.Store.Authenticate(a.Room,a.Agent.Id,a.Credential).Role=="coordinator";
+        }
+    }
+    internal ToolResult Policy(string? target,long revision,string[]? denied)
+    {
+        var a=Volatile.Read(ref _attachment)??throw new UnauthorizedAccessException("Join first.");
+        var actor=a.Store.Authenticate(a.Room,a.Agent.Id,a.Credential);
+        target??=actor.Id;
+        if(target!=actor.Id&&actor.Role!="coordinator")throw new UnauthorizedAccessException("Director required to inspect another identity.");
+        if(!a.Store.ListAgents(a.Room,100).Any(m=>m.Id==target))throw new KeyNotFoundException("Agent not found.");
+        var policy=denied is null?a.Store.GetPolicy(target):a.Store.SetPolicy(a.Room,target,revision,denied,actor.Id,a.Credential);
+        return ToolResult.Ok("Effective restrictions (host ceilings also apply).",new{policy,groups=AgentBoardStore.CapabilityGroups});
+    }
+    internal ToolResult Resume(StateDatabase db,AgentCandidates candidates)
+    {
+        var a=Volatile.Read(ref _attachment)??throw new UnauthorizedAccessException("Join first.");
+        var (agent,policy)=a.Store.AuthenticateWithPolicy(a.Room,a.Agent.Id,a.Credential);
+        var cursor=a.Store.GetAcknowledged(a.Room,agent.Id);
+        var (events,more)=a.Store.ReadEvents(a.Room,cursor,8,agent.Id);
+        static string Preview(string s,int max)=>s.Length>max?s[..max]:s;
+        return ToolResult.Ok("Durable continuation. Verify interrupted outcomes before retrying.",new{
+            agent,room=a.Room,policy,acknowledgedCursor=cursor,
+            events=events.Select(e=>new{e.Sequence,e.Author,e.Target,e.Kind,body=Preview(e.Body,600),truncated=e.Body.Length>600}),
+            hasMore=more,nextCursor=events.LastOrDefault()?.Sequence??cursor,
+            tasks=a.Store.ListTasks(a.Room,100).Where(t=>t.OwnerId==agent.Id).Take(8).Select(t=>new{t.Id,t.Title,t.Status,t.Revision,t.OwnerGeneration,t.LeaseUntil,t.WorkArea,details=Preview(t.Details,600),truncated=t.Details.Length>600}),
+            candidates=candidates.ListForSupervisor(a.Room.Workspace).Where(c=>c.AgentId==agent.Id).Select(c=>new{c.Id,c.Title,c.State,c.BaseCommit,c.SubmittedCommit}),
+            edits=db.ListRecentEdits(agent.Id,12).Select(e=>new{e.EditId,e.RelativePath,e.Operation,e.AfterSha256,e.Reverted}),
+            jobs=db.ListJobs(agent.Id,limit:10).Select(j=>new{j.Id,j.ToolName,j.Status,j.Workspace}),
+            pins=a.Store.ListPins(a.Room,8).Select(p=>new{p.Key,p.Title,p.Revision,body=Preview(p.Body,400),truncated=p.Body.Length>400}),note="Previews may be truncated. Read exact events and tasks before acknowledging or changing work."});
+    }
+    internal object? Notification()
+    {
+        var a=Volatile.Read(ref _attachment);
+        if(a is null||!IsActive)return null;
+        return a.Store.PendingNotice(a.Room,a.Agent.Id,a.Credential);
+    }
     public string ExecutionWorkspace => AgentCandidates.CurrentRoot ?? Workspace;
     public bool CanUseCandidate(string root)=>Collaborative && AgentCandidates.CanUse(root,this);
     public bool MatchesExecutionWorkspace(string? root)=>root is not null &&
@@ -35,6 +75,12 @@ public sealed class UniversalAgentAccess
         var a=Volatile.Read(ref _attachment)??throw new UnauthorizedAccessException("Join an agent identity first.");
         if(!IsActive) throw new UnauthorizedAccessException("Invitation revoked.");
         a.Store.Authenticate(a.Room,a.Agent.Id,a.Credential);
+    }
+    public bool AllowsCapability(string group)
+    {
+        var a=Volatile.Read(ref _attachment)??throw new UnauthorizedAccessException("Join first.");
+        VerifyAttachment();
+        return !a.Store.GetPolicy(a.Agent.Id).Denied.Contains(group);
     }
     private long _minute;
     private int _requests;
@@ -122,7 +168,7 @@ public sealed class UniversalAgentAccess
                     resumeId is not null && resumeId != current.Agent.Id)
                     return ToolResult.Fail("identity_bound", "This invitation is already bound to another identity.");
                 current.Store.Authenticate(current.Room, current.Agent.Id, current.Credential);
-                return Joined(current);
+                return Joined(current with {Agent=current.Store.Authenticate(current.Room,current.Agent.Id,current.Credential)});
             }
             var room = board.GetOrCreateRoom("Engineering", Workspace);
             if (inviteCode is not null && (resumeId is not null || resumeCredential is not null))
@@ -159,7 +205,7 @@ public sealed class UniversalAgentAccess
     public bool AllowsForConnection(ToolDefinition tool)
     {
         if (!Collaborative) return Allows(tool);
-        if (tool.Name is "agent_join" or "agent_history" or "candidate_create" or "candidate_list" or
+        if (tool.Name is "agent_join" or "agent_history" or "agent_resume" or "agent_policy" or "candidate_create" or "candidate_list" or
             "candidate_review" or "candidate_submit" or "candidate_integrate" or "candidate_reconcile" or "git_commit" or "git_checkpoint") return true;
         if (tool.Category == "board")
             return tool.Name is "board_sync" or "board_wait" or "board_post" or "board_ack" or
@@ -230,11 +276,14 @@ public sealed class UniversalAgentAccess
             if (a is null) return ToolResult.Fail("identity_required", "Call agent_join with a unique username before working.");
             // Reattachment rotates the board credential. Every operation, including
             // queued writes, revalidates it before it can touch a file.
-            a.Store.Authenticate(a.Room, a.Agent.Id, a.Credential);
+            var (actor,policy)=a.Store.AuthenticateWithPolicy(a.Room, a.Agent.Id, a.Credential);
+            var group=AgentBoardStore.Capability(tool,args);
+            if(group is not null && policy.Denied.Contains(group))
+                return ToolResult.Fail("policy_denied","Owner or Director restricted capability: "+group);
             if (AgentCandidates.CheckCurrent(tool) is { } candidateDenied) return candidateDenied;
             if (tool.Name is "git_commit" or "git_checkpoint" && !CanUseCandidate(ExecutionWorkspace))
                 return ToolResult.Fail("candidate_required","Direct shared Git mutations are owner-only. Commit in a private candidate.");
-            if (a.Agent.Role=="reviewer" && tool.Category=="editing" && !tool.IsReadOnly)
+            if (actor.Role=="reviewer" && tool.Category=="editing" && !tool.IsReadOnly)
                 return ToolResult.Fail("authorization_required","Reviewer role cannot edit source.");
             if (tool.Name is "replace_range" or "delete_file" or "rename_file" ||
                 tool.Name == "create_file" && args.OptionalBool("overwrite", false))

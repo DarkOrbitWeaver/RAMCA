@@ -14,7 +14,7 @@ public sealed record AgentCandidate(string Id,string AgentId,string Username,str
 /// ordinary trusted-workspace list. Metadata and work survive disconnects;
 /// there is no automatic deletion of unique work.</summary>
 public sealed class AgentCandidates(PortablePaths paths,AppConfig config,WorkspaceGuard guard,
-    ProcessRunner runner,WorkspaceApprovals approvals,CredentialStore credentials)
+    ProcessRunner runner,WorkspaceApprovals approvals,CredentialStore credentials,Func<bool>? isPaused=null)
 {
     private sealed record Route(AgentCandidates? Store,AgentCandidate Record,string Root,bool Recovery);
     private static readonly AsyncLocal<Route?> Ambient=new();
@@ -68,6 +68,26 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
             }
         }
     }
+    // Local supervisor only: no remote tool is registered for this method.
+    public IReadOnlyList<AgentCandidate> ListForSupervisor(string workspace)
+    {
+        var root=guard.ResolveTrustedWorkspace(workspace);
+        return All().Where(c=>Same(c.Workspace,root)).ToArray();
+    }
+
+    public async Task<string> ReviewForSupervisorAsync(string workspace,string candidateId,CancellationToken ct=default)
+    {
+        var root=guard.ResolveTrustedWorkspace(workspace);
+
+        var record=Require(candidateId);
+        if(!Same(record.Workspace,root)||record.SubmittedCommit is null)
+            throw new InvalidOperationException("No submitted proposal in this workspace.");
+        var diff=await Git(root,["diff","--no-color","--no-ext-diff","--no-textconv",record.BaseCommit,record.SubmittedCommit],ct,512000);
+        if(diff.ExitCode!=0||diff.StdoutCaptureTruncated||diff.StdoutCapture is null)
+            throw new IOException("Candidate diff unavailable or exceeds the bounded review limit. Request a file-scoped review from the coordinator.");
+        return diff.StdoutCapture;
+    }
+
     private AgentCandidate[] All()
     {
         lock(_gate)
@@ -121,7 +141,7 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
         if(current.State!="open" && !tool.IsReadOnly && tool.Name is not ("job_status" or "job_events" or
             "job_result_slice" or "operation_status" or "read_log" or "job_cancel" or "execute_once"))
             return ToolResult.Fail("candidate_frozen","Submitted candidates are immutable. Make a new candidate for further changes.");
-        if(tool.Category=="board" || tool.Name is "agent_join" or "candidate_create" or "candidate_list" or "candidate_review" or "candidate_integrate" or "candidate_reconcile")
+        if(tool.Category=="board" || tool.Name is "agent_join" or "candidate_create" or "candidate_list" or "candidate_review" or "candidate_integrate" or "candidate_reconcile" or "agent_policy" or "agent_resume")
             return ToolResult.Fail("project_scope_required","Omit X-RAMCA-Candidate for project board and integration calls.");
         if(tool.Name=="candidate_submit" && current.State!="open")
             return ToolResult.Fail("candidate_frozen","This proposal has already been submitted.");
@@ -331,34 +351,58 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
             {
                 RequireProjectScope();var a=Agent();
                 if(!a.IsCoordinator) throw new UnauthorizedAccessException("Only the coordinator proposes integration.");
-                if(!config.Autonomy.AllowGitCommits||!config.Autonomy.AllowFileWrites)
-                    throw new UnauthorizedAccessException("Owner Git/file mutation policy denies integration.");
-                var record=ForProject(args.RequireString("candidateId"),a);
-                if(record.State!="submitted"||record.SubmittedCommit is null)
-                    return ToolResult.Fail("candidate_not_submitted","Only a submitted immutable candidate can be integrated.");
-                var project=a.Workspace;
-                await Main(project,ct);
-                if(!await Clean(project,ct)) return ToolResult.Fail("main_dirty","Preserve and reconcile the shared working tree before integrating.");
-                var before=await Head(project,ct);
-                var commit=record.SubmittedCommit;
-                if(before==commit) return ToolResult.Fail("already_integrated","Main already contains this exact commit; inspect before reconciling the record.");
-                if((await Git(project,["merge-base","--is-ancestor",before,commit],ct)).ExitCode!=0)
-                    return ToolResult.Fail("integration_diverged","Main advanced. Create a fresh integration candidate with this proposal as a source, resolve conflicts and verify it.");
-                var stat=Exact(await Git(project,["diff","--shortstat",before,commit],ct));
-                var approval=await approvals.RequestIntegrationAsync(project,record.Id,
-                    $"Agent: {record.Username}\nFrom: {before}\nTo: {commit}\n{stat}",ct);
-                if(!approval.Success) return approval;
-                ct.ThrowIfCancellationRequested();
-                a.VerifyAttachment();
-                await Main(project,ct);
-                if(await Head(project,ct)!=before||!await Clean(project,ct)||Require(record.Id)!=record)
-                    return ToolResult.Fail("approval_stale","Main or candidate changed after review. No integration performed.");
-                Save(record with{State="integrating",IntegrationBaseCommit=before,UpdatedUtc=DateTimeOffset.UtcNow});
-                var merged=await Git(project,["merge","--ff-only","--no-edit",commit],ct,16384);
-                if(merged.ExitCode!=0||await Head(project,ct)!=commit)
-                    return ToolResult.Fail("integration_uncertain","Integration did not verify; preserve state and inspect main before retrying.",new{candidateId=record.Id,executionId=merged.ExecutionId},merged.ExecutionId);
-                Save(record with{State="integrated",UpdatedUtc=DateTimeOffset.UtcNow});
-                return ToolResult.Ok("Owner-approved exact candidate integrated into main.",new{candidateId=record.Id,commit,previous=before,pushed=false},merged.ExecutionId);
+                return await IntegrateCore(a.Workspace,args.RequireString("candidateId"),a,ct);
             });
+    }
+
+    // Local owner entry point, not a remote tool. It uses the same immutable
+    // commit and expiring approval boundary as Director-initiated integration.
+    public async Task<ToolResult> IntegrateForSupervisorAsync(string workspace,string candidateId,CancellationToken ct=default)
+    {
+        var project=guard.ResolveTrustedWorkspace(workspace);
+        using var gate=await guard.AcquireWriteLockAsync(project,ct);
+        using var scope=guard.UseInvocationWorkspace(project);
+        return await IntegrateCore(project,candidateId,null,ct);
+    }
+
+    private async Task<ToolResult> IntegrateCore(string project,string candidateId,UniversalAgentAccess? access,CancellationToken ct)
+    {
+        if(!config.Autonomy.AllowGitCommits||!config.Autonomy.AllowFileWrites)
+            throw new UnauthorizedAccessException("Owner Git/file mutation policy denies integration.");
+        if(isPaused?.Invoke()==true)return ToolResult.Fail("paused","Writes are paused by the owner.");
+        var record=Require(candidateId);
+        if(!Same(record.Workspace,project))throw new UnauthorizedAccessException("Candidate belongs to another project.");
+        if(record.State!="submitted"||record.SubmittedCommit is null)
+            return ToolResult.Fail("candidate_not_submitted","Only a submitted immutable candidate can be integrated.");
+        await Main(project,ct);
+        if(!await Clean(project,ct)) return ToolResult.Fail("main_dirty","Preserve and reconcile the shared working tree before integrating.");
+        var before=await Head(project,ct);
+        var commit=record.SubmittedCommit;
+        if(before==commit) return ToolResult.Fail("already_integrated","Main already contains this exact commit; inspect before reconciling the record.");
+        if((await Git(project,["merge-base","--is-ancestor",before,commit],ct)).ExitCode!=0)
+            return ToolResult.Fail("integration_diverged","Main advanced. Create a fresh integration candidate with this proposal as a source, resolve conflicts and verify it.");
+        var stat=Exact(await Git(project,["diff","--shortstat",before,commit],ct));
+        var approval=await approvals.RequestIntegrationAsync(project,record.Id,
+            $"Agent: {record.Username}\nFrom: {before}\nTo: {commit}\n{stat}",ct);
+        if(!approval.Success) return approval;
+        ct.ThrowIfCancellationRequested();
+        if(access is not null)
+        {
+            access.VerifyAttachment();
+            if(!access.IsCoordinator||!access.AllowsCapability("integration"))
+                return ToolResult.Fail("approval_stale","Director authority changed before publication.");
+        }
+        if(!config.Autonomy.AllowGitCommits||!config.Autonomy.AllowFileWrites)
+            return ToolResult.Fail("approval_stale","Owner policy changed before publication.");
+        await Main(project,ct);
+        if(await Head(project,ct)!=before||!await Clean(project,ct)||Require(record.Id)!=record)
+            return ToolResult.Fail("approval_stale","Main or candidate changed after review. No integration performed.");
+        if(isPaused?.Invoke()==true)return ToolResult.Fail("approval_stale","Writes paused before publication.");
+        Save(record with{State="integrating",IntegrationBaseCommit=before,UpdatedUtc=DateTimeOffset.UtcNow});
+        var merged=await Git(project,["merge","--ff-only","--no-edit",commit],ct,16384);
+        if(merged.ExitCode!=0||await Head(project,ct)!=commit)
+            return ToolResult.Fail("integration_uncertain","Integration did not verify; preserve state and inspect main before retrying.",new{candidateId=record.Id,executionId=merged.ExecutionId},merged.ExecutionId);
+        Save(record with{State="integrated",UpdatedUtc=DateTimeOffset.UtcNow});
+        return ToolResult.Ok("Owner-approved exact candidate integrated into main.",new{candidateId=record.Id,commit,previous=before,pushed=false},merged.ExecutionId);
     }
 }

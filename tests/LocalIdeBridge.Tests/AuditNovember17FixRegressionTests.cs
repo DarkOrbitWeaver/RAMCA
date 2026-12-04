@@ -96,7 +96,7 @@ public sealed class AuditNovember17FixRegressionTests
     [Fact]
     public async Task DeniedGitPush_IsRejectedThroughShellCommand()
     {
-        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        await using var sb = await TestSandbox.CreateAsync(cfg=>cfg.Autonomy.GitPushPolicy="deny",startListener: false);
         var result = await sb.Host.Registry.InvokeAsync("run_command",
             new JsonObject { ["command"] = "git push origin main", ["useShell"] = true });
         Assert.False(result.Success);
@@ -225,6 +225,12 @@ public sealed class AuditNovember17FixRegressionTests
             }));
 
         using var client = sb.CreateClient();
+        using var init=await client.PostAsync("mcp",TestSandbox.JsonBody(new
+        {
+            jsonrpc="2.0",id=1,method="initialize",@params=new{protocolVersion="2025-06-18"}
+        }));
+        Assert.Equal(HttpStatusCode.OK,init.StatusCode);
+        client.DefaultRequestHeaders.Add("Mcp-Session-Id",init.Headers.GetValues("Mcp-Session-Id").Single());
         var call = client.PostAsync("mcp", TestSandbox.JsonBody(new
         {
             jsonrpc = "2.0", id = 47, method = "tools/call",

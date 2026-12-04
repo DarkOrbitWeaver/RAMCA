@@ -187,7 +187,7 @@ public sealed class SecurityAndWorkspaceTests
         Assert.Equal("workspace_violation", deniedRead.ErrorCode);
     }
 
-    [Fact]
+    [SymbolicLinkFact]
     public async Task WorkspaceConfinement_BlocksFileAndDirectorySymlinkAndReparseEscapes()
     {
         await using var sb = await TestSandbox.CreateAsync();
@@ -222,6 +222,35 @@ public sealed class SecurityAndWorkspaceTests
         var searchEl = System.Text.Json.JsonSerializer.SerializeToElement(search.Data, LocalIdeBridge.Core.AppConfig.JsonOptions);
         Assert.Equal(0, searchEl.GetProperty("count").GetInt32());
         Assert.Empty(searchEl.GetProperty("matches").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task WorkspaceConfinement_BlocksWindowsJunctionEscape()
+    {
+        if(!OperatingSystem.IsWindows())return;
+        await using var sb=await TestSandbox.CreateAsync();
+        var link=Path.Combine(sb.WorkspaceDir,"escaped_junction");
+        var start=new System.Diagnostics.ProcessStartInfo("cmd.exe")
+        {
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
+        };
+        start.ArgumentList.Add("/c");
+        start.ArgumentList.Add("mklink");
+        start.ArgumentList.Add("/J");
+        start.ArgumentList.Add(link);
+        start.ArgumentList.Add(sb.OutsideDir);
+        using var process=System.Diagnostics.Process.Start(start)!;
+        await process.WaitForExitAsync();
+        Assert.Equal(0,process.ExitCode);
+        try
+        {
+            var read=await sb.Host.Registry.InvokeAsync("read_file",new JsonObject{["path"]="escaped_junction/private.txt"});
+            Assert.Equal("workspace_violation",read.ErrorCode);
+            var write=await sb.Host.Registry.InvokeAsync("create_file",new JsonObject{["path"]="escaped_junction/injected.txt",["content"]="bad"});
+            Assert.Equal("workspace_violation",write.ErrorCode);
+            Assert.False(File.Exists(Path.Combine(sb.OutsideDir,"injected.txt")));
+        }
+        finally{Directory.Delete(link);}
     }
 
     [Fact]

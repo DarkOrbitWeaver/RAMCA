@@ -273,7 +273,23 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
 
             var result = await _registry.InvokeClientAsync(toolName, args, session.ExecutionWorkspace,
                 context.Request.Headers["X-RAMCA-Operation-Id"].FirstOrDefault(), context.RequestAborted);
-            return Results.Json(result, AppConfig.JsonOptions, statusCode: result.Success ? 200 :
+            object payload=result;
+            if(context.Request.Headers["X-RAMCA-Notifications"]=="1" && session.Collaborative &&
+                toolName is not ("agent_join" or "agent_resume" or "board_sync" or "board_ack" or "board_wait"))
+            {
+                // Notification failures must never obscure an already completed operation.
+                try
+                {
+                    if(session.Notification() is {} notification)
+                    {
+                        var envelope=System.Text.Json.JsonSerializer.SerializeToNode(result,AppConfig.JsonOptions)!.AsObject();
+                        envelope["notification"]=System.Text.Json.JsonSerializer.SerializeToNode(notification,AppConfig.JsonOptions);
+                        payload=envelope;
+                    }
+                }
+                catch(Exception) { }
+            }
+            return Results.Json(payload, AppConfig.JsonOptions, statusCode: result.Success ? 200 :
                 result.ErrorCode is "authorization_required" or "workspace_conflict" or "workspace_violation" ? 403 :
                 result.ErrorCode is "unknown_tool" or "not_found" ? 404 : 422);
         });
@@ -322,6 +338,17 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
         }
         ct.ThrowIfCancellationRequested();
         throw new IOException($"Quick Tunnel did not reach the authenticated RAMCA endpoint ({lastStatus}). Check network access and press I again.");
+    }
+
+    public void RevokeAgentSessions(string agentId)
+    {
+        UniversalAgentAccess[] revoked;
+        lock(_gate)
+        {
+            revoked=_sessions.Where(s=>s.AgentId==agentId).ToArray();
+            _sessions.RemoveAll(s=>s.AgentId==agentId);
+        }
+        foreach(var session in revoked)session.Revoke();
     }
 
     private void RevokeSessions()
