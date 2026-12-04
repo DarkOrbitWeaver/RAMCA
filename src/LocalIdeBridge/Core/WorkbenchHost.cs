@@ -33,6 +33,7 @@ public sealed class WorkbenchHost : IAsyncDisposable
     public ProcessRunner Runner { get; }
     public TunnelManager Tunnel { get; }
     public UniversalAgentGateway Universal { get; }
+    public AgentCandidates Candidates { get; }
     public SearchAndIntelTools CodeIntel { get; }
     public ToolRegistry Registry { get; }
     public JobManager Jobs { get; }
@@ -117,6 +118,29 @@ public sealed class WorkbenchHost : IAsyncDisposable
             Registry.RegisterRange(AgentBoardTools.Create(Guard, Board, Database, Registry));
             Registry.RegisterRange(DiscoveryTools.Create(Registry));
             Registry.Register(new ToolDefinition(
+                Name: "agent_join", Category: "collaboration",
+                Description: "Bind this collaborative invitation to a unique username. First member is coordinator; subsequent members are workers. Resume with the prior agent ID and credential, or a coordinator invitation.",
+                IsReadOnly: false, IsIdempotent: true,
+                SideEffects: "Creates or reattaches a durable identity and pins its history. Reattachment invalidates the old credential.",
+                Parameters: [new("username","string","Unique username (letters, digits, underscore, dash, dot).",Required:true),
+                    new("agentId","string","Existing agent ID for resume."),
+                    new("resumeCredential","string","Private resume credential from the previous attachment."),
+                    new("inviteCode","string","Optional one-use board invitation.")],
+                Handler: (args,_,_) => Task.FromResult(UniversalAgentAccess.Current is { } access
+                    ? access.Join(Board, Database, args.RequireString("username"), args.OptionalString("agentId"),
+                        args.OptionalString("resumeCredential"), args.OptionalString("inviteCode"))
+                    : ToolResult.Fail("authorization_required","Use a collaborative HTTP invitation from the supervisor."))
+            ));
+            Registry.Register(new ToolDefinition(
+                Name: "agent_history", Category: "collaboration",
+                Description: "List your own durable edit journal with exact IDs and hashes. Use revert_edit for conflict-checked individual undo.",
+                IsReadOnly: true, IsIdempotent: true, SideEffects: "None.",
+                Parameters: [new("limit","integer","Most recent edits, 1..100.",Default:25)],
+                Handler: (args,ctx,_) => Task.FromResult(UniversalAgentAccess.Current?.AgentId is { } id && id == ctx.SessionId
+                    ? ToolResult.Ok("Your durable edit history.",new { edits=Database.ListRecentEdits(id,Math.Clamp(args.OptionalInt("limit",25),1,100)) })
+                    : ToolResult.Fail("authorization_required","Join an agent identity first."))
+            ));
+            Registry.Register(new ToolDefinition(
                 Name: global::LocalIdeBridge.Core.WorkspaceApprovals.ToolName,
                 Category: "workspace",
                 Description: "Request owner approval to trust an existing folder. Only when explicitly asked by the user, via execute_once. Never retry a refusal or timeout.",
@@ -127,7 +151,34 @@ public sealed class WorkbenchHost : IAsyncDisposable
                 Handler: (args, _, ct) => WorkspaceApprovals.RequestAsync(args.RequireString("path"), args.OptionalString("alias"), ct)
             ), advertise: false);
 
-            Universal = new UniversalAgentGateway(Paths, Config, Guard, Database, Registry, ProcessSupervisor);
+            Candidates = new AgentCandidates(Paths,Config,Guard,Runner,WorkspaceApprovals,Credentials);
+            Registry.RegisterRange(Candidates.Tools());
+            Registry.Register(new ToolDefinition(
+                Name:"agent_call",Category:"collaboration",
+                Description:"Named MCP/owner HTTP execution: authenticate a board identity and invoke one scoped engineering or board tool. Use board_join in Engineering with role=auto first. Public invitations already bind identity and do not need this wrapper.",
+                IsReadOnly:false,IsIdempotent:false,SideEffects:"Runs the selected tool under durable agent identity and workspace/candidate restrictions.",
+                Parameters:[new("roomId","string","Board room ID.",Required:true),new("agentId","string","Your durable agent ID.",Required:true),
+                    new("credential","string","Private board credential.",Required:true),new("tool","string","Tool name.",Required:true),
+                    new("arguments","object","Tool arguments."),new("candidateId","string","Optional owned candidate."),
+                    new("operationId","string","Optional stable logical operation ID for replay-safe execution.")],
+                Handler:async(args,ctx,ct)=>
+                {
+                    if(UniversalAgentAccess.Current is not null)
+                        return ToolResult.Fail("authorization_required","Already scoped; invoke tools directly.");
+                    var room=Board.RequireRoom(args.RequireString("roomId"),Guard.RequireActiveWorkspace());
+                    var access=UniversalAgentAccess.AttachBoard(Board,Database,room,args.RequireString("agentId"),args.RequireString("credential"));
+                    var tool=Registry.Find(args.RequireString("tool"));
+                    if(tool is null||!access.AllowsForConnection(tool)||tool.Name is "agent_join" or "board_invite")
+                        return ToolResult.Fail("authorization_required","Tool is not available through named execution.");
+                    if(args["arguments"] is not null and not System.Text.Json.Nodes.JsonObject)
+                        return ToolResult.Fail("invalid_arguments","arguments must be a JSON object.");
+                    using var identity=access.Enter();
+                    using var candidate=args.OptionalString("candidateId") is { } id?Candidates.EnterOwned(id,access):null;
+                    return await Registry.InvokeClientAsync(tool.Name,args["arguments"] as System.Text.Json.Nodes.JsonObject,
+                        access.ExecutionWorkspace,args.OptionalString("operationId"),ct);
+                }
+            ));
+            Universal = new UniversalAgentGateway(Paths, Config, Guard, Database, Registry, ProcessSupervisor, Candidates);
             Instructions = new ConnectionInstructions(Config, Guard, Registry, Tunnel);
             Mcp = new McpServer(Config, Guard, Database, Registry, Instructions, Logger);
         }

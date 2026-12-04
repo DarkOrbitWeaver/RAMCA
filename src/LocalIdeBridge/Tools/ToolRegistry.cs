@@ -223,15 +223,17 @@ public sealed class ToolRegistry
         }
 
         var ctx = context ?? new ToolExecutionContext(_db.ActiveSessionId);
+        var universal = UniversalAgentAccess.Current;
+        if (universal?.AgentId is { } agentId)
+            ctx = ctx with { SessionId = agentId };
         using var sessionScope = _db.UseInvocationSession(ctx.SessionId);
         var workspace = tool.Name == "workspace_select" ? null :
             ctx.WorkspaceRoot ?? (ctx.WorkspaceSelection is null ? _guard.ActiveWorkspace : null);
-        var universal = UniversalAgentAccess.Current;
         if (universal is not null)
         {
-            if (workspace is not null && !universal.SameWorkspace(workspace))
+            if (workspace is not null && !universal.MatchesExecutionWorkspace(workspace))
                 return ToolResult.Fail("workspace_conflict", "This connection is pinned to its authorized workspace.");
-            workspace = universal.Workspace;
+            workspace = universal.ExecutionWorkspace;
         }
         ctx = ctx with { WorkspaceRoot = workspace };
         ToolResult result;
@@ -241,8 +243,12 @@ public sealed class ToolRegistry
 
         try
         {
-            if (universal is not null && universal.Check(tool, args, _db, this) is { } denied)
-                return denied;
+            if (universal is not null)
+            {
+                if (universal.Check(tool, args, _db, this) is { } denied)
+                    return denied;
+                args = universal.BindBoardArguments(tool, args);
+            }
             // Nested jobs, workflows and replay envelopes inherit their outer root.
             // A nested workspace argument can confirm it, but never redirect it.
             if (tool.Name != "workspace_select" && args.TryGetPropertyValue("workspace", out var nestedWorkspace))
@@ -260,11 +266,14 @@ public sealed class ToolRegistry
                 workspace is not null &&
                 (tool.Category is "editing" or "git" or "build" or "execution" or "test" ||
                  tool.Name.Equals("compiler_diagnostics", StringComparison.OrdinalIgnoreCase) ||
-                 tool.Name is "board_join" or "board_task");
+                 tool.Name is "board_join" or "board_task" or "agent_join" or "candidate_create" or "candidate_submit" or "candidate_integrate" or "candidate_reconcile");
 
             if (needsWriteLock)
             {
                 using var _ = await _guard.AcquireWriteLockAsync(workspace!, ct).ConfigureAwait(false);
+                if (universal is not null && universal.Check(tool,args,_db,this) is { } stale)
+                    return stale;
+                ct.ThrowIfCancellationRequested();
                 if (_isPaused && !effectiveReadOnly && tool.Name is not ("job_cancel" or "workflow_cancel" or "revert_edit"))
                     return ToolResult.Fail("host_paused", "The supervisor paused execution while this operation waited for the write lock.");
                 result = await tool.Handler(args, ctx, ct).ConfigureAwait(false);
@@ -311,6 +320,8 @@ public sealed class ToolRegistry
             sw.Stop();
         }
 
+        if (tool.Name == "agent_join" && universal?.AgentId is { } joinedAgent)
+            ctx = ctx with { SessionId = joinedAgent };
         universal?.Observe(result);
         if (!result.Success)
             Interlocked.Increment(ref _totalErrors);

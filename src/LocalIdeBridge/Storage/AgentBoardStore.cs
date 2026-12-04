@@ -206,9 +206,21 @@ public sealed class AgentBoardStore
     }
 
     private static byte[] Hash(string secret) => SHA256.HashData(Encoding.UTF8.GetBytes(secret));
-    private static string NewSecret() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+    private static string NewSecret() => "lib_board_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
 
     /// <summary>Joining an existing identity rotates its credential and invalidates earlier attachments.</summary>
+    private static void RequireUniqueName(SqliteConnection conn, SqliteTransaction tx,
+        string roomId, string name, string? exceptId)
+    {
+        using var cmd = Cmd(conn, tx, "SELECT id,name FROM board_agents WHERE room_id=$room;",
+            ("$room",roomId));
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+            if (reader.GetString(0) != exceptId &&
+                string.Equals(reader.GetString(1),name,StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Username is already registered in this room. Choose a different name or resume the existing identity.");
+    }
+
     public (BoardAgent Agent, string Credential) Join(BoardRoom room, string name, string role,
         string? resumeId = null, string? credential = null)
     {
@@ -220,6 +232,14 @@ public sealed class AgentBoardStore
             using var tx = conn.BeginTransaction();
             var nextSecret = NewSecret();
             var agentId = resumeId is null ? NewId("agent") : Required(resumeId, "Agent ID", 96);
+            RequireUniqueName(conn,tx,room.Id,name,resumeId);
+            if (role == "auto" && resumeId is null)
+            {
+                using var count = Cmd(conn,tx,
+                    "SELECT COUNT(1) FROM board_agents WHERE room_id=$room AND lower(role)='coordinator';",
+                    ("$room",room.Id));
+                role = Convert.ToInt64(count.ExecuteScalar()) == 0 ? "coordinator" : "worker";
+            }
             if (resumeId is not null)
             {
                 if (string.IsNullOrEmpty(credential)) throw new UnauthorizedAccessException("Resume credential is required.");
@@ -236,6 +256,7 @@ public sealed class AgentBoardStore
                 }
                 if (!CryptographicOperations.FixedTimeEquals(original, Hash(credential)))
                     throw new UnauthorizedAccessException("Invalid agent identity or resume credential.");
+                if (role == "auto") role = previousRole;
                 if (!string.Equals(role, previousRole, StringComparison.OrdinalIgnoreCase))
                     throw new UnauthorizedAccessException("Rejoining cannot change an agent's role.");
                 using var update = Cmd(conn, tx, """
@@ -381,6 +402,7 @@ public sealed class AgentBoardStore
 
             var nextSecret = NewSecret();
             var id = targetId ?? NewId("agent");
+            RequireUniqueName(conn,tx,room.Id,name,targetId);
             if (targetId is null)
             {
                 if (role == "coordinator")
@@ -628,7 +650,7 @@ public sealed class AgentBoardStore
             var agent = ValidateAgent(conn, tx, room.Id, agentId, credential);
             if (sequence > 0)
             {
-                var visibleTo = agent.Role.Equals("coordinator", StringComparison.OrdinalIgnoreCase) ? null : agentId;
+                var visibleTo = agentId;
                 using var check = Cmd(conn, tx, """
                     SELECT COUNT(1) FROM board_events WHERE room_id=$room AND sequence=$seq
                     AND ($agent IS NULL OR target_id IS NULL OR target_id=$agent OR author_id=$agent);

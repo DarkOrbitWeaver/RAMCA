@@ -1,0 +1,156 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json.Nodes;
+using LocalIdeBridge.Core;
+using Xunit;
+
+namespace LocalIdeBridge.Tests;
+
+public sealed class CollaborationTests
+{
+    private static HttpClient Client(string url, string key)
+    {
+        var client = new HttpClient { BaseAddress=new Uri(url.TrimEnd('/')+"/"),Timeout=TimeSpan.FromSeconds(45) };
+        client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",key);
+        return client;
+    }
+
+    private static async Task<JsonNode> Call(HttpClient client,string name,object args)
+    {
+        using var response=await client.PostAsync("api/v1/tools/"+name+"/invoke",TestSandbox.JsonBody(args));
+        return JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+    }
+
+    private static JsonNode Success(JsonNode result)
+    {
+        Assert.True(result["success"]!.GetValue<bool>(),result.ToJsonString());
+        return result["data"]!;
+    }
+    private static string Error(JsonNode result)
+    {
+        Assert.False(result["success"]!.GetValue<bool>());
+        return result["errorCode"]!.GetValue<string>();
+    }
+    private static string Text(JsonNode node,string field)=>node[field]!.GetValue<string>();
+
+    [Fact]
+    public async Task NamedAgentsShareFileSafelyAndUndoOnlyTheirOwnContribution()
+    {
+        await using var sb=await TestSandbox.CreateAsync();
+        var path=Path.Combine(sb.WorkspaceDir,"code.txt");
+        File.WriteAllText(path,"alpha\nanchor unique\nomega\n");
+        var url=await sb.Host.Universal.StartLocalAsync(default);
+        var (_,keyA)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        var (_,keyB)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        var (_,keyC)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        using var a=Client(url,keyA);
+        using var b=Client(url,keyB);
+        using var c=Client(url,keyC);
+        Assert.Equal("identity_required",Error(await Call(a,"read_file",new{path="code.txt"})));
+        var lead=Success(await Call(a,"agent_join",new{username="CLAUDE"}));
+        var worker=Success(await Call(b,"agent_join",new{username="QWEN"}));
+        var aid=Text(lead["agent"]!,"id");
+        var bid=Text(worker["agent"]!,"id");
+        Assert.Equal("coordinator",Text(lead["agent"]!,"role"));
+        Assert.Equal("worker",Text(worker["agent"]!,"role"));
+        Assert.Equal("invalid_arguments",Error(await Call(c,"agent_join",new{username="claude"})));
+        var third=Success(await Call(c,"agent_join",new{username="GLM"}));
+        var cid=Text(third["agent"]!,"id");
+        Assert.Equal(aid,Text(Success(await Call(a,"agent_join",new{username="CLAUDE"}))["agent"]!,"id"));
+        Assert.Equal("identity_bound",Error(await Call(a,"agent_join",new{username="QWEN"})));
+
+        var catalog=JsonNode.Parse(await a.GetStringAsync("api/v1/tools"))!;
+        var tools=catalog["tools"]!.AsArray();
+        var boardSync=tools.Single(t=>Text(t!,"name")=="board_sync")!;
+        Assert.Null(boardSync["inputSchema"]!["properties"]!["credential"]);
+        Assert.DoesNotContain(tools,t=>Text(t!,"name")=="run_command");
+        Assert.Equal("candidate_required",Error(await Call(a,"git_commit",new{message="unsafe",stageAll=true})));
+        Assert.Equal("authorization_required",Error(await Call(b,"board_sync",new{agentId=aid})));
+        var initial=Success(await Call(a,"read_file",new{path="code.txt"}));
+        var hash=Text(initial,"sha256");
+        Assert.Equal("expected_version_required",Error(await Call(a,"replace_range",new{path="code.txt",startLine=1,endLine=1,newText="A"})));
+        var first=Success(await Call(a,"replace_range",new{path="code.txt",startLine=1,endLine=1,newText="A",expectedSha256=hash}));
+        var second=Success(await Call(b,"replace_range",new{path="code.txt",startLine=3,endLine=3,newText="B",expectedSha256=hash}));
+        Assert.Equal("A\nanchor unique\nB\n",File.ReadAllText(path));
+        var firstEdit=Text(first,"editId");
+        var secondEdit=Text(second,"editId");
+        Assert.Equal("not_found",Error(await Call(b,"revert_edit",new{editId=firstEdit})));
+        Assert.Equal("merge_conflict",Error(await Call(c,"replace_range",new{path="code.txt",startLine=1,endLine=1,newText="C",expectedSha256=hash})));
+        Assert.Equal("A\nanchor unique\nB\n",File.ReadAllText(path));
+        Success(await Call(a,"revert_edit",new{editId=firstEdit}));
+        Assert.Equal("alpha\nanchor unique\nB\n",File.ReadAllText(path));
+        Success(await Call(b,"revert_edit",new{editId=secondEdit}));
+        Assert.Equal("alpha\nanchor unique\nomega\n",File.ReadAllText(path));
+        var history=Success(await Call(a,"agent_history",new{}))["edits"]!.AsArray();
+        Assert.All(history,e=>Assert.Equal(aid,Text(e!,"sessionId")));
+        Assert.DoesNotContain(history,e=>Text(e!,"editId")==secondEdit);
+
+        // Same logical operation ID in two agents is not an accidental replay.
+        foreach (var (client,file) in new[]{(a,"a.txt"),(b,"b.txt")})
+        {
+            var operation=new{operationId="write-1",tool="create_file",arguments=new{path=file,content=file}};
+            Success(await Call(client,"execute_once",operation));
+            Success(await Call(client,"execute_once",operation));
+            Assert.Equal(file,File.ReadAllText(Path.Combine(sb.WorkspaceDir,file)));
+            Success(await Call(client,"operation_status",new{operationId="write-1"}));
+        }
+        Assert.Equal("not_found",Error(await Call(c,"operation_status",new{operationId="write-1"})));
+
+        var job=Success(await Call(b,"job_start",new{tool="read_file",arguments=new{path="b.txt"}}));
+        var jobId=Text(job,"jobId");
+        Assert.Equal("not_found",Error(await Call(a,"job_cancel",new{jobId})));
+        var terminal=Success(await Call(b,"job_events",new{jobId,waitMs=25000,waitForTerminal=true,includeResult=true}));
+        Assert.Contains("b.txt",terminal.ToJsonString());
+        Assert.Equal(bid,sb.Host.Database.GetJob(jobId)!.SessionId);
+
+        Success(await Call(b,"board_post",new{body="private QWEN to GLM",requestId="dm-1",targetAgentId=cid}));
+        var leadInbox=Success(await Call(a,"board_sync",new{includeSnapshot=true}));
+        Assert.DoesNotContain("private QWEN to GLM",leadInbox.ToJsonString());
+        Assert.Contains("private QWEN to GLM",Success(await Call(c,"board_sync",new{})).ToJsonString());
+        sb.Host.Board.PostSupervisor(sb.Host.Board.RequireRoom(Text(lead["room"]!,"id"),sb.WorkspaceDir),"owner message",bid);
+        Assert.Contains("owner message",Success(await Call(b,"board_sync",new{})).ToJsonString());
+        Assert.DoesNotContain("owner message",Success(await Call(c,"board_sync",new{})).ToJsonString());
+
+        var (_,replacementKey)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        using var replacement=Client(url,replacementKey);
+        var resumed=Success(await Call(replacement,"agent_join",new{username="QWEN",agentId=bid,resumeCredential=Text(worker,"resumeCredential")}));
+        Assert.Equal(bid,Text(resumed["agent"]!,"id"));
+        Assert.Equal("authorization_required",Error(await Call(b,"create_file",new{path="stale.txt",content="bad"})));
+        Assert.False(File.Exists(Path.Combine(sb.WorkspaceDir,"stale.txt")));
+        Assert.Contains(secondEdit,Success(await Call(replacement,"agent_history",new{})).ToJsonString());
+        Success(await Call(replacement,"job_status",new{jobId}));
+    }
+
+    [Fact]
+    public async Task ConcurrentUsernameClaimsAndSharedWritesCannotRace()
+    {
+        await using var sb=await TestSandbox.CreateAsync();
+        var url=await sb.Host.Universal.StartLocalAsync(default);
+        var (_,keyA)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        var (_,keyB)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        using var a=Client(url,keyA);
+        using var b=Client(url,keyB);
+        var join=await Task.WhenAll(Call(a,"agent_join",new{username="SAME"}),Call(b,"agent_join",new{username="same"}));
+        Assert.Single(join,x=>x["success"]!.GetValue<bool>());
+        var loser=join[0]["success"]!.GetValue<bool>()?b:a;
+        Success(await Call(loser,"agent_join",new{username="OTHER"}));
+        var write=await Task.WhenAll(Call(a,"create_file",new{path="race.txt",content="A"}),Call(b,"create_file",new{path="race.txt",content="B"}));
+        Assert.Single(write,x=>x["success"]!.GetValue<bool>());
+        Assert.Equal(write[0]["success"]!.GetValue<bool>()?"A":"B",File.ReadAllText(Path.Combine(sb.WorkspaceDir,"race.txt")));
+    }
+    [Fact]
+    public async Task NamedOwnerHttpWrapperPreservesIdentityAcrossCalls()
+    {
+        await using var sb=await TestSandbox.CreateAsync();
+        using var c=sb.CreateClient();
+        var a=Success(await Call(c,"board_join",new{room="Engineering",name="MCP-ONE",role="auto"}));
+        var b=Success(await Call(c,"board_join",new{room="Engineering",name="MCP-TWO",role="auto"}));
+        var room=Text(a["room"]!,"id");
+        var aid=Text(a["agent"]!,"id");
+        var bid=Text(b["agent"]!,"id");
+        var edit=Success(await Call(c,"agent_call",new{roomId=room,agentId=aid,credential=Text(a,"credential"),tool="create_file",arguments=new{path="wrapper.txt",content="owned"}}));
+        Assert.Equal("owned",File.ReadAllText(Path.Combine(sb.WorkspaceDir,"wrapper.txt")));
+        Assert.Equal("not_found",Error(await Call(c,"agent_call",new{roomId=room,agentId=bid,credential=Text(b,"credential"),tool="revert_edit",arguments=new{editId=Text(edit,"editId")}})));
+        Assert.Contains(Text(edit,"editId"),Success(await Call(c,"agent_call",new{roomId=room,agentId=aid,credential=Text(a,"credential"),tool="agent_history",arguments=new{}})).ToJsonString());
+    }
+}

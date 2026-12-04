@@ -18,6 +18,24 @@ public sealed class UniversalAgentAccess
     private readonly object _gate = new();
     private readonly HashSet<string> _logs = new(StringComparer.Ordinal);
     private readonly Queue<string> _logOrder = new();
+    private sealed record Attachment(AgentBoardStore Store, BoardRoom Room, BoardAgent Agent, string Credential);
+    private Attachment? _attachment;
+    public bool Collaborative { get; }
+    public string? AgentId => Volatile.Read(ref _attachment)?.Agent.Id;
+    public string? Username => Volatile.Read(ref _attachment)?.Agent.Name;
+    public string? RoomId => Volatile.Read(ref _attachment)?.Room.Id;
+    public bool IsCoordinator => Volatile.Read(ref _attachment)?.Agent.Role=="coordinator";
+    public string ExecutionWorkspace => AgentCandidates.CurrentRoot ?? Workspace;
+    public bool CanUseCandidate(string root)=>Collaborative && AgentCandidates.CanUse(root,this);
+    public bool MatchesExecutionWorkspace(string? root)=>root is not null &&
+        string.Equals(WorkspaceGuard.NormalizeRoot(root),ExecutionWorkspace,
+            OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal);
+    public void VerifyAttachment()
+    {
+        var a=Volatile.Read(ref _attachment)??throw new UnauthorizedAccessException("Join an agent identity first.");
+        if(!IsActive) throw new UnauthorizedAccessException("Invitation revoked.");
+        a.Store.Authenticate(a.Room,a.Agent.Id,a.Credential);
+    }
     private long _minute;
     private int _requests;
 
@@ -28,19 +46,20 @@ public sealed class UniversalAgentAccess
     public CancellationToken Cancellation => _revoked.Token;
     public bool IsActive => !_revoked.IsCancellationRequested && DateTimeOffset.UtcNow < ExpiresUtc;
 
-    private UniversalAgentAccess(string workspace, string key, TimeSpan lifetime)
+    private UniversalAgentAccess(string workspace, string key, TimeSpan? lifetime, bool collaborative)
     {
         Workspace = WorkspaceGuard.NormalizeRoot(workspace);
+        Collaborative = collaborative;
         _hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
-        ExpiresUtc = DateTimeOffset.UtcNow.Add(lifetime);
-        _revoked.CancelAfter(lifetime);
+        ExpiresUtc = lifetime is { } duration ? DateTimeOffset.UtcNow.Add(duration) : DateTimeOffset.MaxValue;
+        if(lifetime is { } expiry) _revoked.CancelAfter(expiry);
     }
 
-    public static (UniversalAgentAccess Access, string Key) Create(string workspace, TimeSpan lifetime)
+    public static (UniversalAgentAccess Access, string Key) Create(string workspace, TimeSpan lifetime, bool collaborative = false)
     {
         // Use the existing redaction prefix. Never persist or log the plaintext.
         string key = "lib_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        return (new UniversalAgentAccess(workspace, key, lifetime), key);
+        return (new UniversalAgentAccess(workspace, key, lifetime, collaborative), key);
     }
 
     public bool Verify(string? key) => IsActive && key is { Length: 68 } &&
@@ -83,6 +102,119 @@ public sealed class UniversalAgentAccess
             "git" or "build" or "execution" or "test"
     };
 
+    // The key binds exactly one durable identity, never an arbitrary username in
+    // a tool argument. This method runs under the workspace mutation gate.
+    public ToolResult Join(AgentBoardStore board, StateDatabase db, string username,
+        string? resumeId, string? resumeCredential, string? inviteCode)
+    {
+        if (!Collaborative || !IsActive)
+            return ToolResult.Fail("authorization_required", "Use a collaborative invitation from the owner.");
+        username = username.Trim();
+        if (username.Length is < 1 or > 64 || !username.All(c =>
+            char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.'))
+            return ToolResult.Fail("invalid_username", "Use 1..64 ASCII letters, digits, underscores, hyphens or dots.");
+        lock (_gate)
+        {
+            if (!IsActive) return ToolResult.Fail("authorization_required", "Invitation revoked.");
+            if (_attachment is { } current)
+            {
+                if (!string.Equals(current.Agent.Name, username, StringComparison.OrdinalIgnoreCase) ||
+                    resumeId is not null && resumeId != current.Agent.Id)
+                    return ToolResult.Fail("identity_bound", "This invitation is already bound to another identity.");
+                current.Store.Authenticate(current.Room, current.Agent.Id, current.Credential);
+                return Joined(current);
+            }
+            var room = board.GetOrCreateRoom("Engineering", Workspace);
+            if (inviteCode is not null && (resumeId is not null || resumeCredential is not null))
+                return ToolResult.Fail("invalid_arguments", "Use either inviteCode or resume identity and credential.");
+            if ((resumeId is null) != (resumeCredential is null))
+                return ToolResult.Fail("invalid_arguments", "Resume requires both agentId and resumeCredential.");
+            var (agent, secret) = inviteCode is null
+                ? board.Join(room, username, "auto", resumeId, resumeCredential)
+                : board.RedeemInvitation(room, username, inviteCode);
+            db.EnsureAgentSession(agent.Id, Workspace);
+            var attached = new Attachment(board, room, agent, secret);
+            Volatile.Write(ref _attachment, attached);
+            return Joined(attached);
+        }
+    }
+
+    // Existing authenticated MCP clients can opt into the identical named
+    // execution boundary without a public tunnel or an extra HTTP token.
+    internal static UniversalAgentAccess AttachBoard(AgentBoardStore board,StateDatabase db,
+        BoardRoom room,string agentId,string credential)
+    {
+        var agent=board.Authenticate(room,agentId,credential);
+        db.EnsureAgentSession(agent.Id,room.Workspace);
+        var scope=new UniversalAgentAccess(room.Workspace,"",null,true);
+        scope._attachment=new Attachment(board,room,agent,credential);
+        return scope;
+    }
+
+    private static ToolResult Joined(Attachment a) => ToolResult.Ok(
+        $"Joined {a.Room.Name} as {a.Agent.Name} ({a.Agent.Role}).",
+        new { room = a.Room, agent = a.Agent, resumeCredential = a.Credential,
+            next = "Keep the resume credential private. Call board_sync with includeSnapshot=true. The HTTP key supplies board identity automatically." });
+
+    public bool AllowsForConnection(ToolDefinition tool)
+    {
+        if (!Collaborative) return Allows(tool);
+        if (tool.Name is "agent_join" or "agent_history" or "candidate_create" or "candidate_list" or
+            "candidate_review" or "candidate_submit" or "candidate_integrate" or "candidate_reconcile" or "git_commit" or "git_checkpoint") return true;
+        if (tool.Category == "board")
+            return tool.Name is "board_sync" or "board_wait" or "board_post" or "board_ack" or
+                "board_task" or "board_pin" or "board_invite";
+        // Shared checkout: every source mutation must be journalled. Arbitrary
+        // shell commands and Git mutations are intentionally owner/solo-only.
+        // Build/test tools can execute project code; they are trusted-code tools,
+        // not a sandbox against malicious projects or agents.
+        if (tool.Name == "run_command" || tool.Name == "create_directory" ||
+            tool.Category == "git" && !tool.IsReadOnly)
+            return false;
+        return Allows(tool);
+    }
+
+    public JsonObject SchemaFor(ToolDefinition tool)
+    {
+        var schema = tool.BuildJsonSchema();
+        if (Collaborative && tool.Category == "board")
+        {
+            foreach (var field in new[] { "roomId", "agentId", "credential" })
+            {
+                schema["properties"]?.AsObject().Remove(field);
+                if (schema["required"] is JsonArray required)
+                    for (int i = required.Count - 1; i >= 0; i--)
+                        if (required[i]?.GetValue<string>() == field) required.RemoveAt(i);
+            }
+        }
+        return schema;
+    }
+
+    public JsonObject BindBoardArguments(ToolDefinition tool, JsonObject args)
+    {
+        if (!Collaborative || tool.Category != "board") return args;
+        var a = Volatile.Read(ref _attachment) ?? throw new UnauthorizedAccessException("Register your username with agent_join first.");
+        var bound = (JsonObject)args.DeepClone();
+        void Bind(string field, string value)
+        {
+            if (bound[field] is { } supplied && (supplied is not JsonValue v ||
+                !v.TryGetValue<string>(out var text) || text != value))
+                throw new UnauthorizedAccessException("Board identity is bound to your authenticated invitation.");
+            bound[field] = value;
+        }
+        Bind("roomId", a.Room.Id);
+        Bind("agentId", a.Agent.Id);
+        Bind("credential", a.Credential);
+        return bound;
+    }
+
+    public string OperationKey(string operationId)
+    {
+        if (!Collaborative) return operationId;
+        var agentId = AgentId ?? throw new UnauthorizedAccessException("Register your username first.");
+        return "agentop_" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(agentId + "\n" + (AgentCandidates.CurrentId??"shared") + "\n" + operationId)));
+    }
+
     public bool SameWorkspace(string? root) => root is not null && string.Equals(
         WorkspaceGuard.NormalizeRoot(root), Workspace,
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
@@ -90,40 +222,78 @@ public sealed class UniversalAgentAccess
     public ToolResult? Check(ToolDefinition tool, JsonObject args, StateDatabase db, ToolRegistry registry)
     {
         if (!IsActive) return ToolResult.Fail("authorization_required", "Universal connection expired or was revoked.");
-        if (!Allows(tool)) return ToolResult.Fail("authorization_required", "This tool is not available through a workspace-scoped connection.");
+        if (!AllowsForConnection(tool)) return ToolResult.Fail("authorization_required", "This tool is not available in this connection mode.");
+        if (Collaborative)
+        {
+            if (tool.Name == "agent_join") return null;
+            var a = Volatile.Read(ref _attachment);
+            if (a is null) return ToolResult.Fail("identity_required", "Call agent_join with a unique username before working.");
+            // Reattachment rotates the board credential. Every operation, including
+            // queued writes, revalidates it before it can touch a file.
+            a.Store.Authenticate(a.Room, a.Agent.Id, a.Credential);
+            if (AgentCandidates.CheckCurrent(tool) is { } candidateDenied) return candidateDenied;
+            if (tool.Name is "git_commit" or "git_checkpoint" && !CanUseCandidate(ExecutionWorkspace))
+                return ToolResult.Fail("candidate_required","Direct shared Git mutations are owner-only. Commit in a private candidate.");
+            if (a.Agent.Role=="reviewer" && tool.Category=="editing" && !tool.IsReadOnly)
+                return ToolResult.Fail("authorization_required","Reviewer role cannot edit source.");
+            if (tool.Name is "replace_range" or "delete_file" or "rename_file" ||
+                tool.Name == "create_file" && args.OptionalBool("overwrite", false))
+            {
+                if (string.IsNullOrWhiteSpace(args.OptionalString("expectedSha256")))
+                    return ToolResult.Fail("expected_version_required", "Read the file and supply its exact expectedSha256.");
+            }
+            if (tool.Name is "revert_edit" or "revert_rename")
+            {
+                foreach (var field in tool.Name == "revert_edit" ? new[] { "editId" } : new[] { "sourceEditId", "destinationEditId" })
+                    if (db.GetEdit(args.RequireString(field)) is not { } edit ||
+                        edit.SessionId != a.Agent.Id || !MatchesExecutionWorkspace(edit.Workspace))
+                        return ToolResult.Fail("not_found", "Only your own recorded edits may be undone.");
+            }
+            if (tool.Name == "compiler_diagnostics" && !string.Equals(args.OptionalString("mode","build"),"roslyn",StringComparison.OrdinalIgnoreCase))
+                return ToolResult.Fail("authorization_required", "Use Roslyn mode or a dedicated build/test tool.");
+        }
 
         // Every nested invocation is checked again, including dynamically bound workflow arguments.
         if (tool.Name is "job_start" or "execute_once" or "tool_read")
         {
             if (args["tool"] is not JsonValue value || !value.TryGetValue<string>(out var name) ||
-                registry.Find(name) is not { } target || !Allows(target))
+                registry.Find(name) is not { } target || !AllowsForConnection(target) || target.Name is "agent_join" or "board_invite")
                 return ToolResult.Fail("authorization_required", "The requested nested tool is not available through this connection.");
         }
         if (tool.Name is "job_status" or "job_events" or "job_result_slice" or "job_cancel")
         {
-            if (!SameWorkspace(db.GetJob(args.RequireString("jobId"), includeResult: false)?.Workspace))
+            if (db.GetJob(args.RequireString("jobId"), includeResult: false) is not { } job ||
+                !MatchesExecutionWorkspace(job.Workspace) || Collaborative && job.SessionId != AgentId)
                 return ToolResult.Fail("not_found", "No job in the authorized workspace matches this ID.");
         }
         if (tool.Name is "workflow_status" or "workflow_cancel")
         {
-            if (!SameWorkspace(db.GetWorkflow(args.RequireString("workflowId"))?.Workspace))
+            if (db.GetWorkflow(args.RequireString("workflowId")) is not { } workflow ||
+                !MatchesExecutionWorkspace(workflow.Workspace) || Collaborative && workflow.SessionId != AgentId)
                 return ToolResult.Fail("not_found", "No workflow in the authorized workspace matches this ID.");
         }
         if (tool.Name == "operation_status")
         {
-            if (!SameWorkspace(db.GetOperation(args.RequireString("operationId"))?.Workspace))
+            if (db.GetOperation(OperationKey(args.RequireString("operationId"))) is not { } operation ||
+                !MatchesExecutionWorkspace(operation.Workspace) || Collaborative && operation.SessionId != AgentId)
                 return ToolResult.Fail("not_found", "No operation in the authorized workspace matches this ID.");
         }
         if (tool.Name == "read_log")
         {
             var id = args.RequireString("execId");
-            lock (_gate)
-                if (!_logs.Contains(id))
-                    return ToolResult.Fail("not_found", "Only execution logs produced by this connection are available.");
+            if (Collaborative)
+            {
+                if (db.GetLogMeta(id)?.SessionId != AgentId)
+                    return ToolResult.Fail("not_found", "Only your own execution logs are available.");
+            }
+            else
+                lock (_gate)
+                    if (!_logs.Contains(id))
+                        return ToolResult.Fail("not_found", "Only execution logs produced by this connection are available.");
         }
         // The legacy unqualified edit list is shared across workspaces. Exact edit
         // inspection is already validated against the selected root by EditingTools.
-        if (tool.Name == "inspect_diff" && string.IsNullOrWhiteSpace(args.OptionalString("editId")))
+        if (!Collaborative && tool.Name == "inspect_diff" && string.IsNullOrWhiteSpace(args.OptionalString("editId")))
             return ToolResult.Fail("authorization_required", "Supply an exact editId from this workspace.");
         return null;
     }

@@ -82,12 +82,12 @@ public static class AgentBoardTools
                     args.OptionalString("role", "worker")!, args.OptionalInt("validDays", 7));
                 var prompt = new StringBuilder()
                     .AppendLine($"You are {name}, a {invite.Role} in the RAMCA room '{room.Name}'.")
-                    .AppendLine("Your RAMCA MCP connection must be configured and reachable before invoking tools.")
+                    .AppendLine("Obtain a fresh collaborative HTTPS invitation from the owner (press I in RAMCA).")
                     .AppendLine($"Workspace: {room.Workspace}")
                     .AppendLine("Stay on main, do not create branches or worktrees, and follow HUMANIFY.")
-                    .AppendLine($"Call board_join with room='{room.Id}', name='{name}', inviteCode='{invite.Code}'.")
+                    .AppendLine($"For universal HTTP, call agent_join with username='{name}', inviteCode='{invite.Code}'. For legacy MCP, call board_join with room='{room.Id}', name='{name}', inviteCode='{invite.Code}'.")
                     .AppendLine("Save the returned new agentId and scoped credential privately.")
-                    .AppendLine("Call board_sync with includeSnapshot=true and read pins, assigned tasks and messages.")
+                    .AppendLine("Call board_sync with includeSnapshot=true and read pins, assigned tasks and messages. Universal HTTP supplies board identity automatically.")
                     .AppendLine("Claim or adopt your specific task before writing. Post progress and evidence to the board.")
                     .AppendLine("An inactive webchat does not receive or act on messages until it reconnects.")
                     .ToString();
@@ -117,9 +117,9 @@ public static class AgentBoardTools
                 var agent = Agent(args, room);
                 var after = Math.Max(0, args.OptionalLong("after", 0));
                 var limit = Math.Clamp(args.OptionalInt("limit", 25), 1, 100);
-                // The coordinator sees all targeted messages; workers see public and directly targeted posts.
+                // All agents see public messages and their own direct conversations; the local owner can inspect the board.
                 var (events, hasMore) = board.ReadEvents(room, after, limit,
-                    agent.Role.Equals("coordinator", StringComparison.OrdinalIgnoreCase) ? null : agent.Id);
+                    agent.Id);
                 var next = events.Count == 0 ? after : events[^1].Sequence;
                 var includeSnapshot = args.OptionalBool("includeSnapshot", false);
                 IReadOnlyList<BoardTask> taskPage = includeSnapshot
@@ -162,7 +162,7 @@ public static class AgentBoardTools
                 var agent = Agent(args, room);
                 var after = Math.Max(0, args.OptionalLong("after", 0));
                 var waitMs = Math.Clamp(args.OptionalInt("waitMs", 15000), 1, 20_000);
-                var visibleTo = agent.Role.Equals("coordinator", StringComparison.OrdinalIgnoreCase) ? null : agent.Id;
+                var visibleTo = agent.Id;
                 var changed = await board.WaitForEventsAsync(room, after, waitMs, visibleTo, ct).ConfigureAwait(false);
                 return ToolResult.Ok(changed ? "New board events are available." : "No new board events.",
                     new { changed, latestCursor = board.LatestSequence(room, visibleTo),
@@ -182,7 +182,7 @@ public static class AgentBoardTools
                 new("kind", "string", "message | steering | blocker | decision | review_request | status.", Default: "message"),
                 new("body", "string", "Short durable message, up to 4000 characters.", Required: true),
                 new("requestId", "string", "Stable unique ID retained for retry; do not regenerate on uncertain success.", Required: true),
-                new("targetAgentId", "string", "Optional direct recipient; coordinator can see all messages.")
+                new("targetAgentId", "string", "Optional direct recipient. Only sender, recipient and local owner see the message.")
             ],
             Handler: (args, _, _) =>
             {

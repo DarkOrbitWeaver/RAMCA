@@ -86,7 +86,7 @@ public sealed class ConnectionInstructions
     }
 
     /// <summary>Contains a temporary secret; copy directly to the clipboard, never persist or log.</summary>
-    public static string BuildUniversalInstructions(string endpoint, string workspace, string key, DateTimeOffset expiresUtc)
+    public static string BuildUniversalInstructions(string endpoint, string workspace, string key, DateTimeOffset expiresUtc, bool collaborative = false)
         => $$"""
         # RAMCA — Universal AI Agent Connection
 
@@ -115,7 +115,9 @@ public sealed class ConnectionInstructions
         Workspace is pinned by the temporary key; omit workspace, or use the exact authorized workspace above.
         Do not send the key to other services or include it in generated code, logs, or responses.
 
-        Start by actually requesting /api/v1/info and the live tool catalog. If successful, call project_context.
+        Start by actually requesting /api/v1/info and the live tool catalog.
+        {{(collaborative ? "COLLABORATIVE MODE: first call agent_join with a unique username (e.g. CLAUDE, QWEN, AGENT123). If replacing your previous chat, use its agentId and private resumeCredential, or a one-use board invitation. Save your new resume credential privately. Call board_sync with includeSnapshot=true; your bearer key automatically supplies your board identity. Read all relevant pins and assignments, identify the coordinator, coordinate shared file edits, and use board_post, board_ack and board_wait (up to 20 seconds). Stay engaged while useful work remains and your client permits it. Do not spin on empty polls or pretend to be active after the chat ends. All source edits require exact version hashes. Use agent_history and revert_edit for your own changes. For isolated experiments call candidate_create, then send X-RAMCA-Candidate with the returned ID on engineering calls (omit that header for board and review calls). Commit within the private worktree, then candidate_submit with test evidence. Coordinator can review or combine submitted candidates, prepare a private inverse of integrated work with candidate_create undoCandidateId, and request candidate_integrate; only local owner approval can fast-forward clean main. Shared checkout forbids raw shell commands and direct Git mutations. Build and test only trusted code." : "SOLO MODE: call project_context and work directly in the authorized workspace. Coordinate with the owner if other agents are active.")}}
+        Then call project_context to orient yourself.
         For related file reads use read_context. For long operations use job_start with tool and arguments,
         then job_events with jobId, afterEventId, waitMs:25000, waitForTerminal:true, includeResult:true.
         For mutations that must survive lost replies, use execute_once with a unique stable operationId,

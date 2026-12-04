@@ -2,6 +2,8 @@
 
 Use the live MCP/HTTP/CLI connection, not a pasted tool list. The user chooses a trusted workspace. Authentication is a Bearer credential; never print the key. The listener runs only while RAMCA is open.
 
+For named multi-agent work, read [Named collaboration](COLLABORATION.md). Use the identity-scoped tools and managed candidate routes, not direct owner mutations.
+
 ## Operating loop
 
 1. **Orient once.** Use `project_context` for workspace, Git status, project manifests, and the shallow tree. Use `workspace_status` alone for a quick branch check. Stay on `main` unless the owner authorizes otherwise.

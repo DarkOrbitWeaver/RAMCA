@@ -244,6 +244,7 @@ public sealed class StateDatabase : IDisposable
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_edit_journal_session ON edit_journal(session_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_edit_journal_preimage ON edit_journal(workspace,relative_path,before_sha256);
 
                 CREATE TABLE IF NOT EXISTS edit_reversal_links (
                     original_edit_id TEXT PRIMARY KEY,
@@ -382,6 +383,34 @@ public sealed class StateDatabase : IDisposable
         }
 
         return affectedIds.Count;
+    }
+
+    // Agent history uses a stable board ID rather than the mutable supervisor
+    // session. Keep it through reattachment and ordinary session pruning.
+    public void EnsureAgentSession(string agentId, string workspace)
+    {
+        if (!agentId.StartsWith("agent_", StringComparison.Ordinal) ||
+            agentId.Length != 38 || !agentId.AsSpan(6).ToString().All(char.IsAsciiHexDigit))
+            throw new ArgumentException("Invalid agent identity.");
+        lock (_writeLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO sessions(id,workspace,status,created_at,updated_at,tool_call_count,error_count)
+                VALUES($id,$ws,'agent',$now,$now,0,0)
+                ON CONFLICT(id) DO NOTHING;
+                """;
+            cmd.Parameters.AddWithValue("$id", agentId);
+            cmd.Parameters.AddWithValue("$ws", workspace);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            cmd.ExecuteNonQuery();
+            var row = GetSessionLocked(conn, agentId);
+            if (row is null || !string.Equals(row.Workspace,workspace,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                throw new UnauthorizedAccessException("Agent history belongs to another workspace.");
+            _paths.GetSessionDir(agentId);
+        }
     }
 
     public SessionRecord CreateAndActivateSession(string workspace)
@@ -1096,6 +1125,25 @@ public sealed class StateDatabase : IDisposable
         }
     }
 
+    // The next verified edit's preimage can also serve as an earlier edit's
+    // postimage. Never trust an arbitrary file path supplied by an agent.
+    public IReadOnlyList<EditJournalRecord> FindEditPreimages(string workspace, string relativePath, string sha256)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        var comparison = OperatingSystem.IsWindows() ? " COLLATE NOCASE" : "";
+        cmd.CommandText = "SELECT edit_id,session_id,workspace,relative_path,operation,before_sha256,after_sha256,existed_before,backup_file_path,lines_added,lines_removed,reverted,created_at FROM edit_journal WHERE workspace"+comparison+"=$ws AND relative_path"+comparison+"=$path AND before_sha256=$hash AND existed_before=1 ORDER BY rowid DESC LIMIT 16;";
+        cmd.Parameters.AddWithValue("$ws",workspace);
+        cmd.Parameters.AddWithValue("$path",relativePath);
+        cmd.Parameters.AddWithValue("$hash",sha256.ToLowerInvariant());
+        using var r=cmd.ExecuteReader();
+        var result=new List<EditJournalRecord>();
+        while(r.Read()) result.Add(new EditJournalRecord(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),
+            r.GetString(5),r.GetString(6),r.GetInt32(7)==1,r.IsDBNull(8)?null:r.GetString(8),r.GetInt32(9),r.GetInt32(10),
+            r.GetInt32(11)==1,DateTimeOffset.Parse(r.GetString(12))));
+        return result;
+    }
+
     public EditJournalRecord? GetEdit(string editId)
     {
         using var conn = OpenConnection();
@@ -1397,6 +1445,7 @@ public sealed class StateDatabase : IDisposable
         {
             cmd.CommandText = """
                 SELECT s.id FROM sessions s WHERE s.id <> $active
+                AND s.id NOT GLOB 'agent_*'
                 AND NOT EXISTS (
                     SELECT 1 FROM edit_journal e
                     WHERE e.session_id = s.id AND e.reverted = 0

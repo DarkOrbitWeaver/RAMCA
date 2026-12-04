@@ -626,7 +626,7 @@ public static class BuildGitCommandTools
                     return ToolResult.Fail("commit_scope_required",
                         "Specify paths for a scoped commit, or explicitly set allowPreviouslyStaged=true after reviewing the Git index.");
 
-                if (!config.Autonomy.AllowGitBranchChanges)
+                if (!config.Autonomy.AllowGitBranchChanges && LocalIdeBridge.Protocols.UniversalAgentAccess.Current?.CanUseCandidate(ws)!=true)
                 {
                     var br = await runner.RunAsync("git", "git", ["symbolic-ref", "--quiet", "--short", "HEAD"],
                         ws, timeoutSeconds: 10, ct: ct, stdoutCaptureLimit: 512);

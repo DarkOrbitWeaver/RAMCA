@@ -96,3 +96,5 @@ Scripted non-interactive setup is also built in:
 ## Independent audit
 
 Use [`docs/FRONTIER_AUDIT_BRIEF.md`](docs/FRONTIER_AUDIT_BRIEF.md) for the comprehensive post-import audit, fault-injection plan, and agent-continuity requirements. The readability-only changes are summarized in [`HUMAN_READABILITY_PASS.md`](HUMAN_READABILITY_PASS.md).
+
+Named multi-agent collaboration: [setup, shared edits, private candidates and approvals](docs/COLLABORATION.md).

@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LocalIdeBridge.Core;
+using LocalIdeBridge.Protocols;
 using LocalIdeBridge.Storage;
 
 namespace LocalIdeBridge.Tools;
@@ -71,7 +72,8 @@ public static class OperationLedgerTools
                 // Existing durable reservations used insertion-order JSON hashing.
                 // Accept an EXACT legacy payload retry; do not silently reissue it.
                 var legacyHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(inner.ToJsonString())));
-                var (operation, created) = db.TryReserveOperation(opId, ctx.SessionId, workspace, definition.Name, inputHash);
+                var operationKey = UniversalAgentAccess.Current?.OperationKey(opId) ?? opId;
+                var (operation, created) = db.TryReserveOperation(operationKey, ctx.SessionId, workspace, definition.Name, inputHash);
                 if (!string.Equals(operation.ToolName, name, StringComparison.OrdinalIgnoreCase) ||
                     (!string.Equals(operation.ArgumentsSha256, inputHash, StringComparison.Ordinal) &&
                      !string.Equals(operation.ArgumentsSha256, legacyHash, StringComparison.Ordinal)) ||
@@ -104,7 +106,7 @@ public static class OperationLedgerTools
                         WorkspaceRoot: approvalRequest ? null : workspace,
                         WorkspaceSelection: approvalRequest ? _ => { } : null),
                     executionToken).ConfigureAwait(false);
-                db.CompleteOperation(opId, result);
+                db.CompleteOperation(operationKey, result);
                 return result;
             });
 
@@ -119,11 +121,11 @@ public static class OperationLedgerTools
             Handler: (args, _, _) =>
             {
                 var id = args.RequireString("operationId");
-                var op = db.GetOperation(id);
+                var op = db.GetOperation(UniversalAgentAccess.Current?.OperationKey(id) ?? id);
                 if (op is null) return Task.FromResult(ToolResult.Fail("not_found", $"No operation '{id}' was recorded."));
                 return Task.FromResult(ToolResult.Ok($"Operation '{id}' is {op.Status}.", new
                 {
-                    op.OperationId, op.ToolName, op.Workspace, op.Status, op.UpdatedAtUtc,
+                    operationId = id, op.ToolName, op.Workspace, op.Status, op.UpdatedAtUtc,
                     result = op.ResultJson is null ? null : JsonNode.Parse(op.ResultJson)
                 }));
             });

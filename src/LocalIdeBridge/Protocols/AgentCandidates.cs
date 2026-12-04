@@ -1,0 +1,364 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LocalIdeBridge.Core;
+using LocalIdeBridge.Execution;
+using LocalIdeBridge.Storage;
+using LocalIdeBridge.Tools;
+
+namespace LocalIdeBridge.Protocols;
+
+public sealed record AgentCandidate(string Id,string AgentId,string Username,string Workspace,string Title,
+    string BaseCommit,string State,string? SubmittedCommit,string? Evidence,DateTimeOffset CreatedUtc,DateTimeOffset UpdatedUtc,string? IntegrationBaseCommit=null);
+
+/// <summary>Server-owned detached worktrees. Their roots are never added to the
+/// ordinary trusted-workspace list. Metadata and work survive disconnects;
+/// there is no automatic deletion of unique work.</summary>
+public sealed class AgentCandidates(PortablePaths paths,AppConfig config,WorkspaceGuard guard,
+    ProcessRunner runner,WorkspaceApprovals approvals,CredentialStore credentials)
+{
+    private sealed record Route(AgentCandidates? Store,AgentCandidate Record,string Root,bool Recovery);
+    private static readonly AsyncLocal<Route?> Ambient=new();
+    private readonly object _gate=new();
+    private const int MaxCandidates=16;
+    private string MetadataDir=>Path.Combine(paths.DataDir,"collaboration","candidates");
+    private string WorktreeDir=>Path.Combine(paths.SandboxDir,"ramca-candidates");
+    private static bool ValidId(string id)=>id.Length==42 && id.StartsWith("candidate_",StringComparison.Ordinal) &&
+        id.AsSpan(10).ToString().All(char.IsAsciiHexDigit);
+    private string Root(string id)=>Path.Combine(WorktreeDir,id);
+    private string Metadata(string id)=>Path.Combine(MetadataDir,id+".json");
+
+    public static string? CurrentRoot=>Ambient.Value?.Root;
+    public static string? CurrentId=>Ambient.Value?.Record.Id;
+    internal static bool IsRecoveryRoot(string root)=>Ambient.Value is {Recovery:true} r && Same(r.Root,root);
+    private static bool Same(string a,string b)=>string.Equals(WorkspaceGuard.NormalizeRoot(a),WorkspaceGuard.NormalizeRoot(b),
+        OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal);
+
+    private static AgentCandidate ReadFile(string file)
+    {
+        var record=JsonSerializer.Deserialize<AgentCandidate>(File.ReadAllText(file),AppConfig.JsonOptions)
+            ?? throw new IOException("Invalid candidate metadata.");
+        if(!ValidId(record.Id) || Path.GetFileNameWithoutExtension(file)!=record.Id)
+            throw new IOException("Candidate metadata identity mismatch.");
+        return record;
+    }
+    private AgentCandidate Require(string id)
+    {
+        if(!ValidId(id)) throw new ArgumentException("Invalid candidate ID.");
+        var file=Metadata(id);
+        lock(_gate)
+        {
+            if(!File.Exists(file)) throw new KeyNotFoundException("Candidate not found.");
+            return ReadFile(file);
+        }
+    }
+    private void Save(AgentCandidate record)
+    {
+        lock(_gate)
+        {
+            Directory.CreateDirectory(MetadataDir);
+            var target=Metadata(record.Id);
+            var json=JsonSerializer.Serialize(record,AppConfig.JsonOptions);
+            // Metadata is server-owned and guarded by _gate. A short retry handles
+            // transient Windows sharing violations without replaying Git operations.
+            for(int attempt=0;;attempt++)
+            {
+                try { PortablePaths.AtomicWriteAllText(target,json);break; }
+                catch(IOException) when(attempt<3 && OperatingSystem.IsWindows() && File.Exists(target))
+                { Thread.Sleep(30*(attempt+1)); }
+            }
+        }
+    }
+    private AgentCandidate[] All()
+    {
+        lock(_gate)
+        {
+            if(!Directory.Exists(MetadataDir)) return [];
+            // Never silently omit an existing candidate or overwrite unique work.
+            return Directory.EnumerateFiles(MetadataDir,"candidate_*.json").Select(ReadFile).ToArray();
+        }
+    }
+    private void ValidatePrivateRoot(string root)
+    {
+        // Existing broad workspace configurations may not expose this storage.
+        foreach(var trusted in config.TrustedWorkspaces)
+            if(WorkspaceGuard.IsEqualOrInside(root,trusted.Path)||WorkspaceGuard.IsEqualOrInside(trusted.Path,root))
+                throw new WorkspaceViolationException("Managed candidate overlaps an ordinary trusted workspace.");
+        if(Directory.Exists(WorktreeDir) && (new DirectoryInfo(WorktreeDir).Attributes&FileAttributes.ReparsePoint)!=0)
+            throw new WorkspaceViolationException("Candidate storage cannot be a reparse point.");
+        guard.ValidateTrustableDirectory(root);
+    }
+    private static IDisposable Enter(Route route)
+    {
+        var previous=Ambient.Value;
+        Ambient.Value=route;
+        return new Scope(previous);
+    }
+    private sealed class Scope(Route? previous):IDisposable {public void Dispose()=>Ambient.Value=previous;}
+
+    public IDisposable EnterOwned(string id,UniversalAgentAccess access)
+    {
+        var candidate=Require(id);
+        if(candidate.AgentId!=access.AgentId || !access.SameWorkspace(candidate.Workspace))
+            throw new UnauthorizedAccessException("Candidate is owned by another identity or workspace.");
+        if(candidate.State is not ("open" or "submitted" or "integrated"))
+            throw new InvalidOperationException("Candidate needs owner reconciliation before use.");
+        var root=Root(id);
+        ValidatePrivateRoot(root);
+        if(!Directory.Exists(root)) throw new DirectoryNotFoundException("Candidate worktree is missing.");
+        return Enter(new Route(this,candidate,root,false));
+    }
+
+    public static bool CanUse(string root,UniversalAgentAccess access)=>
+        Ambient.Value is {Recovery:false} route && route.Record.AgentId==access.AgentId &&
+        access.SameWorkspace(route.Record.Workspace) && Same(route.Root,root);
+
+    public static ToolResult? CheckCurrent(ToolDefinition tool)
+    {
+        if(Ambient.Value is not {Recovery:false,Store:{ } store} route) return null;
+        var current=store.Require(route.Record.Id);
+        if(current.State is not ("open" or "submitted" or "integrated"))
+            return ToolResult.Fail("candidate_unavailable","Candidate is awaiting reconciliation.");
+        if(current.State!="open" && !tool.IsReadOnly && tool.Name is not ("job_status" or "job_events" or
+            "job_result_slice" or "operation_status" or "read_log" or "job_cancel" or "execute_once"))
+            return ToolResult.Fail("candidate_frozen","Submitted candidates are immutable. Make a new candidate for further changes.");
+        if(tool.Category=="board" || tool.Name is "agent_join" or "candidate_create" or "candidate_list" or "candidate_review" or "candidate_integrate" or "candidate_reconcile")
+            return ToolResult.Fail("project_scope_required","Omit X-RAMCA-Candidate for project board and integration calls.");
+        if(tool.Name=="candidate_submit" && current.State!="open")
+            return ToolResult.Fail("candidate_frozen","This proposal has already been submitted.");
+        return null;
+    }
+
+    // Startup recovery only: existing durable patch manifest must match an
+    // independently stored owner/candidate record and its generated root.
+    internal static IDisposable? EnterRecovery(PortablePaths paths,string workspace,string sessionId)
+    {
+        var root=Path.Combine(paths.SandboxDir,"ramca-candidates");
+        if(!WorkspaceGuard.IsEqualOrInside(workspace,root)) return null;
+        var id=Path.GetFileName(workspace);
+        if(!ValidId(id)||!Same(workspace,Path.Combine(root,id)))
+            throw new IOException("Invalid candidate recovery path.");
+        var record=ReadFile(Path.Combine(paths.DataDir,"collaboration","candidates",id+".json"));
+        if(record.AgentId!=sessionId) throw new IOException("Candidate recovery identity mismatch.");
+        return Enter(new Route(null,record,workspace,true));
+    }
+
+    private async Task<CommandExecutionResult> Git(string root,IReadOnlyList<string> args,CancellationToken ct,int cap=4096,bool managed=false)
+        => await runner.RunAsync("git","git",args,root,timeoutSeconds:120,ct:ct,stdoutCaptureLimit:cap,managedWorktree:managed);
+    private static string Exact(CommandExecutionResult result)
+    {
+        if(result.ExitCode!=0||result.StdoutCaptureTruncated||result.StdoutCapture is null)
+            throw new IOException("Git operation failed or returned incomplete output. Inspect the execution log.");
+        return result.StdoutCapture.Trim();
+    }
+    private async Task<string> Head(string root,CancellationToken ct)
+    {
+        var sha=Exact(await Git(root,["rev-parse","--verify","HEAD"],ct));
+        if(sha.Length is not (40 or 64)||!sha.All(char.IsAsciiHexDigit)) throw new IOException("Invalid Git HEAD.");
+        return sha;
+    }
+    private async Task Main(string root,CancellationToken ct)
+    {
+        if(Exact(await Git(root,["symbolic-ref","--quiet","--short","HEAD"],ct))!="main")
+            throw new InvalidOperationException("The shared project must be on main.");
+    }
+    private async Task<bool> Clean(string root,CancellationToken ct)
+    {
+        var result=await Git(root,["status","--porcelain=v1","-z","--untracked-files=all"],ct,512000);
+        return result.ExitCode==0&&!result.StdoutCaptureTruncated&&result.StdoutCapture is "";
+    }
+    private static UniversalAgentAccess Agent()=>UniversalAgentAccess.Current is {Collaborative:true,AgentId:not null} a
+        ?a:throw new UnauthorizedAccessException("Register a collaborative agent first.");
+    private static void RequireProjectScope()
+    {
+        if(CurrentRoot is not null) throw new UnauthorizedAccessException("Use the shared project scope for this call.");
+    }
+    private AgentCandidate ForProject(string id,UniversalAgentAccess access)
+    {
+        var candidate=Require(id);
+        if(!access.SameWorkspace(candidate.Workspace)) throw new UnauthorizedAccessException("Candidate belongs to another project.");
+        return candidate;
+    }
+
+    public IEnumerable<ToolDefinition> Tools()
+    {
+        yield return new("candidate_create","collaboration",
+            "Create a private detached worktree at committed main. Coordinator may combine submitted proposals in it. Send X-RAMCA-Candidate with the returned ID on engineering calls.",
+            false,false,"Allocates a managed working copy and optional integration merge. Never changes main.",
+            [new("title","string","Short purpose.",Required:true),new("sources","array","Optional submitted candidate IDs to combine (coordinator only).",ItemsSchema:new JsonObject{["type"]="string"}),
+                new("undoCandidateId","string","Optional integrated ancestor proposal to reverse in a new private candidate (coordinator only).")],
+            async(args,_,ct)=>
+            {
+                RequireProjectScope();
+                var agent=Agent();
+                if(!config.Autonomy.AllowGitCommits||!config.Autonomy.AllowFileWrites) throw new UnauthorizedAccessException("Owner Git/file mutation policy denies candidate creation.");
+                var title=credentials.Redact(args.RequireString("title"));
+                if(title.Length>160||title.Any(char.IsControl)) throw new ArgumentException("Title must be 1..160 printable characters.");
+                var sources=args.OptionalStringList("sources");
+                if(sources.Count>8||sources.Distinct().Count()!=sources.Count) throw new ArgumentException("Supply up to 8 distinct candidate IDs.");
+                var undoId=args.OptionalString("undoCandidateId");
+                if((sources.Count>0||undoId is not null)&&!agent.IsCoordinator)
+                    throw new UnauthorizedAccessException("Only the coordinator combines or reverses integrated candidates.");
+                if(undoId is not null&&sources.Count>0) throw new ArgumentException("Combine or reverse, not both.");
+                var selected=sources.Select(id=>ForProject(id,agent)).ToArray();
+                if(selected.Any(c=>c.State!="submitted"||c.SubmittedCommit is null))
+                    return ToolResult.Fail("candidate_not_submitted","All source candidates must be submitted first.");
+                var project=agent.Workspace;
+                await Main(project,ct);
+                var head=await Head(project,ct);
+                string? inversePatch=null;
+                if(undoId is not null)
+                {
+                    var undo=ForProject(undoId,agent);
+                    if(undo.SubmittedCommit is null ||
+                        (await Git(project,["merge-base","--is-ancestor",undo.SubmittedCommit,head],ct)).ExitCode!=0)
+                        return ToolResult.Fail("not_integrated","Only a submitted commit already in main ancestry can be reversed.");
+                    var reverse=await Git(project,["diff","--no-ext-diff","--no-textconv","--binary","--full-index",undo.SubmittedCommit,undo.BaseCommit],ct,2000000);
+                    if(reverse.ExitCode!=0||reverse.StdoutCaptureTruncated||string.IsNullOrEmpty(reverse.StdoutCapture))
+                        return ToolResult.Fail("inverse_unavailable","Inverse patch is unavailable or exceeds the bounded capture. Prepare a reviewed inverse manually.");
+                    inversePatch=reverse.StdoutCapture;
+                }
+                var id="candidate_"+Guid.NewGuid().ToString("N");
+                var root=Root(id);
+                ValidatePrivateRoot(root);
+                Directory.CreateDirectory(WorktreeDir);
+                var drive=new DriveInfo(Path.GetPathRoot(root)!);
+                if(drive.AvailableFreeSpace<512L*1024*1024) return ToolResult.Fail("disk_budget","Less than 512 MiB free on the candidate drive.");
+                var record=new AgentCandidate(id,agent.AgentId!,agent.Username!,project,title,head,"creating",null,null,DateTimeOffset.UtcNow,DateTimeOffset.UtcNow);
+                lock(_gate)
+                {
+                    if(All().Length>=MaxCandidates)
+                        return ToolResult.Fail("candidate_capacity","16 managed candidates already exist. Ask the owner to archive preserved work.");
+                    Save(record); // reserve capacity durably before invoking Git
+                }
+                var created=await Git(project,["worktree","add","--detach",root,head],ct,4096,true);
+                if(created.ExitCode!=0||!Directory.Exists(root))
+                    return ToolResult.Fail("candidate_creation_incomplete","Worktree creation failed; preserved for owner reconciliation.",new{candidateId=id,executionId=created.ExecutionId},created.ExecutionId);
+                string? mergeFailure=null;
+                using(Enter(new Route(this,record,root,false)))
+                using(guard.UseInvocationWorkspace(root))
+                {
+                    if(await Head(root,ct)!=head) throw new IOException("Managed worktree has unexpected HEAD.");
+                    if(inversePatch is not null)
+                    {
+                        var patch=Path.Combine(paths.TempDir,"inverse-"+id+".patch");
+                        try
+                        {
+                            PortablePaths.AtomicWriteAllText(patch,inversePatch);
+                            var inverse=await Git(root,["apply","--3way","--index",patch],ct,16384);
+                            if(inverse.ExitCode!=0) mergeFailure=undoId;
+                        }
+                        finally {if(File.Exists(patch)) File.Delete(patch);}
+                    }
+                    foreach(var source in selected)
+                    {
+                        var merge=await Git(root,["-c","user.name=RAMCA Integration","-c","user.email=ramca@local.invalid","-c","commit.gpgsign=false","merge","--no-ff","--no-edit",source.SubmittedCommit!],ct,16384);
+                        if(merge.ExitCode!=0) {mergeFailure=source.Id;break;}
+                    }
+                }
+                record=record with{State="open",UpdatedUtc=DateTimeOffset.UtcNow};
+                Save(record);
+                return ToolResult.Ok(mergeFailure is null?"Private candidate ready.":"Candidate preserved with a merge problem; reconcile before submission.",
+                    new{candidateId=id,baseCommit=head,path=root,mergeFailure,next="Send X-RAMCA-Candidate: "+id+" on engineering calls; omit workspace or use this exact private path. Main excludes uncommitted changes. Board calls omit the candidate header."});
+            });
+
+        yield return new("candidate_list","collaboration","List durable project candidates and their proposal status.",true,true,"None.",[],
+            (args,_,_)=>{RequireProjectScope();var a=Agent();return Task.FromResult(ToolResult.Ok("Project candidates.",
+                new{candidates=All().Where(c=>a.SameWorkspace(c.Workspace)).ToArray()}));});
+
+        yield return new("candidate_submit","collaboration",
+            "Freeze your candidate at its clean committed HEAD. Include concise test evidence; main is not changed.",
+            false,false,"Persists exact proposal commit and freezes further edits.",[new("evidence","string","Test results or known limitations (not independently verified).",Required:true)],
+            async(args,_,ct)=>
+            {
+                var a=Agent();
+                if(CurrentId is not { } id) return ToolResult.Fail("candidate_required","Send X-RAMCA-Candidate for your private worktree.");
+                var record=ForProject(id,a);
+                if(record.AgentId!=a.AgentId||record.State!="open") return ToolResult.Fail("authorization_required","Only the open candidate owner can submit.");
+                var root=Root(id);
+                if(!await Clean(root,ct)) return ToolResult.Fail("candidate_dirty","Commit the candidate's intended files and reconcile all non-ignored changes before submitting.");
+                var head=await Head(root,ct);
+                if(head==record.BaseCommit) return ToolResult.Fail("candidate_empty","No committed candidate changes.");
+                if((await Git(root,["merge-base","--is-ancestor",record.BaseCommit,head],ct)).ExitCode!=0)
+                    return ToolResult.Fail("candidate_history_changed","Candidate no longer descends from its original base.");
+                var evidence=credentials.Redact(args.RequireString("evidence"));
+                if(evidence.Length>2000) throw new ArgumentException("Evidence must be at most 2000 characters.");
+                record=record with{State="submitted",SubmittedCommit=head,Evidence=evidence,UpdatedUtc=DateTimeOffset.UtcNow};
+                Save(record);
+                return ToolResult.Ok("Candidate submitted; immutable commit awaits review.",record);
+            });
+
+        yield return new("candidate_review","collaboration",
+            "Read the exact submitted candidate diff, optionally narrow to a path. No integration occurs.",
+            true,true,"None.",[new("candidateId","string","Submitted candidate ID.",Required:true),new("path","string","Optional file."),new("offset","integer","Character offset.",Default:0)],
+            async(args,_,ct)=>
+            {
+                RequireProjectScope();var a=Agent();var record=ForProject(args.RequireString("candidateId"),a);
+                if(record.SubmittedCommit is null) return ToolResult.Fail("candidate_not_submitted","Candidate has no immutable proposal.");
+                var gitArgs=new List<string>{"diff","--no-color","--no-ext-diff","--no-textconv",record.BaseCommit,record.SubmittedCommit};
+                if(args.OptionalString("path") is { } path)
+                {gitArgs.Add("--");gitArgs.Add(guard.GetRelativePathUnix(a.Workspace,guard.ResolvePath(path)));}
+                var diff=await Git(a.Workspace,gitArgs,ct,512000);
+                if(diff.ExitCode!=0||diff.StdoutCaptureTruncated||diff.StdoutCapture is null)
+                    return ToolResult.Fail("diff_incomplete","Narrow the diff to one path.",new{executionId=diff.ExecutionId},diff.ExecutionId);
+                var text=diff.StdoutCapture;int offset=Math.Clamp(args.OptionalInt("offset",0),0,text.Length);
+                var slice=text.Substring(offset,Math.Min(24000,text.Length-offset));
+                return ToolResult.Ok("Submitted candidate diff.",new{record,diff=slice,offset,nextOffset=offset+slice.Length<text.Length?(int?)(offset+slice.Length):null});
+            });
+
+        yield return new("candidate_reconcile","collaboration","Reconcile interrupted integration from exact Git HEAD and clean state; never retries Git mutations.",false,true,"Updates durable candidate state only after verified reconciliation.",
+            [new("candidateId","string","Candidate whose integration was interrupted.",Required:true)],
+            async(args,_,ct)=>
+            {
+                RequireProjectScope();var a=Agent();
+                if(!a.IsCoordinator) throw new UnauthorizedAccessException("Coordinator required.");
+                var record=ForProject(args.RequireString("candidateId"),a);
+                if(record.State!="integrating")return ToolResult.Fail("not_interrupted","Candidate is not in interrupted integration state.");
+                await Main(a.Workspace,ct);
+                if(!await Clean(a.Workspace,ct))return ToolResult.Fail("reconciliation_required","Main is dirty; preserve and inspect it.");
+                var head=await Head(a.Workspace,ct);
+                var state=head==record.SubmittedCommit?"integrated":head==record.IntegrationBaseCommit?"submitted":null;
+                if(state is null)return ToolResult.Fail("reconciliation_required","Main has an unexpected HEAD. Nothing changed.");
+                record=record with{State=state,UpdatedUtc=DateTimeOffset.UtcNow};
+                Save(record);
+                return ToolResult.Ok("Verified integration state: "+state,record);
+            });
+
+        yield return new("candidate_integrate","collaboration",
+            "Coordinator requests local owner approval to fast-forward clean main to an exact submitted candidate. Combine divergent proposals in a fresh private integration candidate first.",
+            false,false,"Requests expiring local approval, verifies main and candidate SHA, and only then fast-forwards main. Does not push.",
+            [new("candidateId","string","Submitted candidate ID.",Required:true)],
+            async(args,_,ct)=>
+            {
+                RequireProjectScope();var a=Agent();
+                if(!a.IsCoordinator) throw new UnauthorizedAccessException("Only the coordinator proposes integration.");
+                if(!config.Autonomy.AllowGitCommits||!config.Autonomy.AllowFileWrites)
+                    throw new UnauthorizedAccessException("Owner Git/file mutation policy denies integration.");
+                var record=ForProject(args.RequireString("candidateId"),a);
+                if(record.State!="submitted"||record.SubmittedCommit is null)
+                    return ToolResult.Fail("candidate_not_submitted","Only a submitted immutable candidate can be integrated.");
+                var project=a.Workspace;
+                await Main(project,ct);
+                if(!await Clean(project,ct)) return ToolResult.Fail("main_dirty","Preserve and reconcile the shared working tree before integrating.");
+                var before=await Head(project,ct);
+                var commit=record.SubmittedCommit;
+                if(before==commit) return ToolResult.Fail("already_integrated","Main already contains this exact commit; inspect before reconciling the record.");
+                if((await Git(project,["merge-base","--is-ancestor",before,commit],ct)).ExitCode!=0)
+                    return ToolResult.Fail("integration_diverged","Main advanced. Create a fresh integration candidate with this proposal as a source, resolve conflicts and verify it.");
+                var stat=Exact(await Git(project,["diff","--shortstat",before,commit],ct));
+                var approval=await approvals.RequestIntegrationAsync(project,record.Id,
+                    $"Agent: {record.Username}\nFrom: {before}\nTo: {commit}\n{stat}",ct);
+                if(!approval.Success) return approval;
+                ct.ThrowIfCancellationRequested();
+                a.VerifyAttachment();
+                await Main(project,ct);
+                if(await Head(project,ct)!=before||!await Clean(project,ct)||Require(record.Id)!=record)
+                    return ToolResult.Fail("approval_stale","Main or candidate changed after review. No integration performed.");
+                Save(record with{State="integrating",IntegrationBaseCommit=before,UpdatedUtc=DateTimeOffset.UtcNow});
+                var merged=await Git(project,["merge","--ff-only","--no-edit",commit],ct,16384);
+                if(merged.ExitCode!=0||await Head(project,ct)!=commit)
+                    return ToolResult.Fail("integration_uncertain","Integration did not verify; preserve state and inspect main before retrying.",new{candidateId=record.Id,executionId=merged.ExecutionId},merged.ExecutionId);
+                Save(record with{State="integrated",UpdatedUtc=DateTimeOffset.UtcNow});
+                return ToolResult.Ok("Owner-approved exact candidate integrated into main.",new{candidateId=record.Id,commit,previous=before,pushed=false},merged.ExecutionId);
+            });
+    }
+}

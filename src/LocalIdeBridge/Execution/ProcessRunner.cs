@@ -91,7 +91,7 @@ public sealed partial class ProcessRunner
         bool parseCompilerDiagnostics = false,
         bool allowWorkspaceExecutable = false,
         CancellationToken ct = default,
-        int stdoutCaptureLimit = 0)
+        int stdoutCaptureLimit = 0, bool managedWorktree = false)
     {
         if (!_config.Autonomy.AllowCommands)
             throw new WorkspaceViolationException("Command execution is disabled by autonomy configuration.");
@@ -104,7 +104,7 @@ public sealed partial class ProcessRunner
         if (!Directory.Exists(workDir))
             throw new DirectoryNotFoundException($"Working directory does not exist: {workDir}");
 
-        var resolvedExe = ValidateAndResolveExecutable(executable, arguments, wsRoot, allowWorkspaceExecutable);
+        var resolvedExe = ValidateAndResolveExecutable(executable, arguments, wsRoot, allowWorkspaceExecutable, managedWorktree);
         var effectiveTimeout = Math.Clamp(
             timeoutSeconds ?? _config.Resources.DefaultCommandTimeoutSeconds,
             1,
@@ -363,7 +363,7 @@ public sealed partial class ProcessRunner
         return ["-c", script];
     }
 
-    private string ValidateAndResolveExecutable(string executable, IReadOnlyList<string> arguments, string wsRoot, bool allowWorkspaceExecutable)
+    private string ValidateAndResolveExecutable(string executable, IReadOnlyList<string> arguments, string wsRoot, bool allowWorkspaceExecutable, bool managedWorktree)
     {
         if (string.IsNullOrWhiteSpace(executable))
             throw new WorkspaceViolationException("Executable name must not be empty.");
@@ -381,7 +381,13 @@ public sealed partial class ProcessRunner
 
         var repoPolicy = _guard.LoadRepoPolicy(wsRoot);
         var baseName = Path.GetFileNameWithoutExtension(executable);
-        if (!_config.Autonomy.AllowGitBranchChanges)
+        if (managedWorktree && (!baseName.Equals("git",StringComparison.OrdinalIgnoreCase) ||
+            arguments.Count != 5 || arguments[0] != "worktree" || arguments[1] != "add" ||
+            arguments[2] != "--detach" ||
+            !WorkspaceGuard.IsEqualOrInside(arguments[3],Path.Combine(_paths.SandboxDir,"ramca-candidates")) ||
+            arguments[4].Length is not (40 or 64) || !arguments[4].All(char.IsAsciiHexDigit)))
+            throw new WorkspaceViolationException("Invalid server-managed worktree command.");
+        if (!_config.Autonomy.AllowGitBranchChanges && !managedWorktree)
         {
             var gitCommand = baseName.Equals("git", StringComparison.OrdinalIgnoreCase)
                 ? arguments.ToArray() : [];

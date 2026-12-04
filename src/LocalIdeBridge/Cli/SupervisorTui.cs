@@ -230,7 +230,7 @@ public sealed class SupervisorTui
                 (_displayedApprovalId == pending.Id && key.Key == ConsoleKey.Y))
             {
                 _host.WorkspaceApprovals.Decide(pending.Id, key.Key == ConsoleKey.Y);
-                _statusBanner = "Workspace approval resolved; the agent receives the result.";
+                _statusBanner = "Owner approval resolved; the agent receives the result.";
             }
             return false;
         }
@@ -364,7 +364,7 @@ public sealed class SupervisorTui
                     break;
                 }
                 _statusBanner = "Preparing universal HTTPS connection (first use downloads verified cloudflared)...";
-                _universalAction = CopyUniversalAsync(workspace);
+                _universalAction = CopyUniversalAsync(workspace, !key.Modifiers.HasFlag(ConsoleModifiers.Alt));
                 break;
             }
             case ConsoleKey.V:
@@ -418,12 +418,12 @@ public sealed class SupervisorTui
         return false;
     }
 
-    private async Task CopyUniversalAsync(string workspace)
+    private async Task CopyUniversalAsync(string workspace, bool collaborative)
     {
         UniversalConnection? connection = null;
         try
         {
-            connection = await _host.Universal.ShareAsync(workspace).ConfigureAwait(false);
+            connection = await _host.Universal.ShareAsync(workspace, collaborative: collaborative).ConfigureAwait(false);
             if (!connection.Access.IsActive) return;
             var (ok, _) = ConnectionInstructions.TryCopyToClipboard(connection.Instructions);
             if (!ok)
@@ -432,7 +432,7 @@ public sealed class SupervisorTui
                 _statusBanner = "Clipboard unavailable; temporary key revoked. Press I to retry.";
             }
             else
-                _statusBanner = "Copied ready-to-use HTTPS URL, API instructions and temporary key. Paste into your AI chat. [V] revoke.";
+                _statusBanner = "Copied authenticated agent invitation. Paste into your AI chat. [V] revoke.";
         }
         catch (OperationCanceledException) { _statusBanner = "Universal connection cancelled."; }
         catch (Exception ex) { _statusBanner = "Universal connection failed: " + _host.Credentials.Redact(ex.Message); }
@@ -774,7 +774,7 @@ public sealed class SupervisorTui
 
         Line(Style(new string('─', Math.Max(1, w - 1)), UiTone.Muted));
         Line(Style("[Up/Down] Select  [PgUp/PgDn] Page  [Enter] Details  [Esc] Back", UiTone.Muted));
-        Line($"[C] ChatGPT  [I] Universal ({_host.Universal.ActiveSessionCount})  [V] Revoke  [E] Endpoint  [K] Key  [R] Rotate");
+        Line($"[C] ChatGPT  [I] Agent ({_host.Universal.ActiveSessionCount}) [Alt+I] Solo  [V] Revoke  [E] Endpoint  [K] Key  [R] Rotate");
         Line(_activeTab == ViewTab.Board
             ? "[B] Views [C] Room [J] Invite [T] Task [M] Steer [L] Pin [X] Unpin [Q] Quit"
             : "[W] View [A] Add [U] Re-enable [S] Session [P] Pause [N] Note [Q] Quit");
@@ -786,7 +786,9 @@ public sealed class SupervisorTui
     private void RenderWorkspaceApproval(WorkspaceApprovals.Request pending, int width, int height)
     {
         _approvalScreen = true;
-        var lines = new List<string> { "WORKSPACE TRUST REQUEST", "", "An agent requests access to:", "" };
+        var integration = pending.Kind=="integration";
+        var lines = new List<string> { integration?"CANDIDATE INTEGRATION APPROVAL":"WORKSPACE TRUST REQUEST", "",
+            integration?"Approve this exact submitted commit into main:":"An agent requests access to:", "" };
         void Wrap(string text)
         {
             int max = Math.Max(1, width - 1);
@@ -795,9 +797,14 @@ public sealed class SupervisorTui
         }
         Wrap(pending.Path);
         lines.Add("");
-        Wrap("Alias: " + pending.Alias);
+        Wrap((integration?"Candidate: ":"Alias: ") + pending.Alias);
         lines.Add("");
-        Wrap("Allow only if you requested this folder.");
+        if(integration)
+        {
+            foreach(var line in (pending.Details??"").Split('\n')) Wrap(line);
+            Wrap("Approve only after reviewing the candidate and test evidence.");
+        }
+        else Wrap("Allow only if you requested this folder.");
         var remaining = Math.Max(0, Math.Ceiling(_host.WorkspaceApprovals.Remaining(pending).TotalSeconds));
         Wrap($"Expires in {remaining:0} seconds.");
         lines.Add("");
@@ -805,7 +812,7 @@ public sealed class SupervisorTui
         if (lines.Count >= height)
         {
             _displayedApprovalId = null;
-            Console.Write("\x1b[2J\x1b[HWorkspace request pending. Enlarge terminal to review the full path.\n[N/Esc] Deny");
+            Console.Write("\x1b[2J\x1b[HApproval pending. Enlarge terminal to review the full details.\n[N/Esc] Deny");
             return;
         }
         _displayedApprovalId = pending.Id;

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LocalIdeBridge.Core;
+using LocalIdeBridge.Protocols;
 using LocalIdeBridge.Storage;
 
 namespace LocalIdeBridge.Tools;
@@ -299,26 +300,30 @@ public static partial class EditingTools
                     throw new FileNotFoundException($"File not found: {relInput}");
 
                 var current = LoadTextFile(full);
+                var original = current;
                 var expectedSha = args.OptionalString("expectedSha256");
                 if (!string.IsNullOrWhiteSpace(expectedSha) &&
                     !string.Equals(current.Sha256, expectedSha, StringComparison.OrdinalIgnoreCase))
                 {
-                    return Task.FromResult(ToolResult.Fail("stale_file",
-                        $"File '{relInput}' changed since read (expected {expectedSha}, actual {current.Sha256})."));
+                    if (UniversalAgentAccess.Current?.Collaborative != true ||
+                        FindVerifiedPreimage(paths,db,ws,guard.GetRelativePathUnix(ws,full),expectedSha) is not { } snapshot)
+                        return Task.FromResult(ToolResult.Fail("stale_file",
+                            $"File '{relInput}' changed since read (expected {expectedSha}, actual {current.Sha256})."));
+                    original=snapshot;
                 }
 
                 var start = args.OptionalInt("startLine", 0);
                 var end = args.OptionalInt("endLine", 0);
-                if (start < 1 || end < start || end > current.Lines.Length)
+                if (start < 1 || end < start || end > original.Lines.Length)
                 {
                     return Task.FromResult(ToolResult.Fail("range_out_of_bounds",
-                        $"Invalid range [{start}, {end}] for file '{relInput}' containing {current.Lines.Length} lines."));
+                        $"Invalid range [{start}, {end}] for file '{relInput}' containing {original.Lines.Length} lines."));
                 }
 
                 var expectedOld = args.OptionalString("expectedOldText");
                 if (expectedOld is not null)
                 {
-                    var actualSlice = string.Join("\n", current.Lines[(start - 1)..end]);
+                    var actualSlice = string.Join("\n", original.Lines[(start - 1)..end]);
                     var expectedNorm = NormalizeLineEndings(expectedOld, "\n").TrimEnd('\n');
                     if (!string.Equals(actualSlice, expectedNorm, StringComparison.Ordinal))
                     {
@@ -329,11 +334,16 @@ public static partial class EditingTools
 
                 var newText = args.RequireRawString("newText");
                 var replacementLines = SplitLinesNoEnding(newText);
-                var updated = new List<string>(current.Lines.Length - (end - start + 1) + replacementLines.Length);
-                updated.AddRange(current.Lines[..(start - 1)]);
+                var updated = new List<string>(original.Lines.Length - (end - start + 1) + replacementLines.Length);
+                updated.AddRange(original.Lines[..(start - 1)]);
                 updated.AddRange(replacementLines);
-                updated.AddRange(current.Lines[end..]);
-
+                updated.AddRange(original.Lines[end..]);
+                if (!ReferenceEquals(original,current))
+                {
+                    if (!TryMergeSharedText(original,current,updated,out var merged))
+                        return Task.FromResult(ToolResult.Fail("merge_conflict",$"Concurrent edits to '{relInput}' cannot be safely combined. Re-read and reconcile; nothing was written."));
+                    updated=merged!;
+                }
                 var joined = JoinLinesPreservingStyle(updated, current.NewLine, current.EndsWithNewLine);
                 var editId = NewEditId();
                 var backupPath = SaveBackupBytes(paths, ctx.SessionId, editId, full);
@@ -464,13 +474,28 @@ public static partial class EditingTools
                         var requiredSha = filePatches.Count == 1 ? expectedSha : null;
                         if (normalizedMap.TryGetValue(cleanRel, out var mapHash))
                             requiredSha = mapHash;
+                        if (UniversalAgentAccess.Current?.Collaborative == true && string.IsNullOrWhiteSpace(requiredSha))
+                            return Task.FromResult(ToolResult.Fail("expected_version_required",
+                                $"Read '{cleanRel}' and supply its exact SHA-256 for every existing patch target."));
+                        var original = before;
                         if (!string.IsNullOrWhiteSpace(requiredSha) &&
                             !string.Equals(before.Sha256, requiredSha, StringComparison.OrdinalIgnoreCase))
-                            return Task.FromResult(ToolResult.Fail("stale_file", $"File '{cleanRel}' no longer matches SHA-256 precondition."));
-                        var applied = ApplyHunksToLines(before.Lines, fp.Hunks, cleanRel, out var added, out var removed, out var err);
+                        {
+                            if (UniversalAgentAccess.Current?.Collaborative != true || isDelete ||
+                                FindVerifiedPreimage(paths,db,ws,cleanRel,requiredSha) is not { } snapshot)
+                                return Task.FromResult(ToolResult.Fail("stale_file", $"File '{cleanRel}' no longer matches SHA-256 precondition."));
+                            original = snapshot;
+                        }
+                        var applied = ApplyHunksToLines(original.Lines, fp.Hunks, cleanRel, out var added, out var removed, out var err);
                         if (err is not null) return Task.FromResult(ToolResult.Fail("precondition_failed", err));
                         if (isDelete && applied!.Count != 0)
                             return Task.FromResult(ToolResult.Fail("invalid_patch", $"Deletion of '{cleanRel}' did not remove every source line."));
+                        if (!ReferenceEquals(original,before))
+                        {
+                            if (!TryMergeSharedText(original,before,applied!,out var merged))
+                                return Task.FromResult(ToolResult.Fail("merge_conflict",$"Concurrent edits to '{cleanRel}' cannot be safely combined. Re-read and reconcile; nothing was written."));
+                            applied=merged;
+                        }
                         var newContent = isDelete ? null : JoinLinesPreservingStyle(applied!, before.NewLine, before.EndsWithNewLine);
                         staged.Add((cleanRel, full, isDelete ? "patch_delete" : "apply_patch", before, newContent, before.Encoding, added, removed));
                     }
@@ -1099,7 +1124,7 @@ public static partial class EditingTools
         yield return new ToolDefinition(
             Name: "revert_edit",
             Category: "editing",
-            Description: "Restores a recorded edit only when its current postimage matches SHA-256. The undo itself is crash-recoverable and receives its own edit ID.",
+            Description: "Restores a recorded edit with SHA-256 checks. In collaboration mode, verified disjoint text changes may be selectively undone; conflicting changes are preserved. Undo is crash-recoverable.",
             IsReadOnly: false,
             IsIdempotent: false,
             SideEffects: "Restores pre-edit file bytes (or removes a newly created file) and records a reversible undo transaction.",
@@ -1121,6 +1146,9 @@ public static partial class EditingTools
 
                 var full = guard.ResolvePath(edit.RelativePath, forWrite: true, explicitWorkspace: ws);
                 var existsNow = File.Exists(full);
+                string? mergedUndo = null;
+                Encoding? mergedEncoding = null;
+                var actualHash = existsNow ? ComputeFileSha256(full) : "none";
                 if (edit.AfterSha256 == "deleted")
                 {
                     if (existsNow)
@@ -1131,10 +1159,27 @@ public static partial class EditingTools
                 {
                     if (!existsNow)
                         return Task.FromResult(ToolResult.Fail("conflict", $"File '{edit.RelativePath}' no longer exists."));
-                    var actualHash = ComputeFileSha256(full);
                     if (!string.Equals(actualHash, edit.AfterSha256, StringComparison.OrdinalIgnoreCase))
-                        return Task.FromResult(ToolResult.Fail("conflict",
-                            $"Cannot undo '{editId}': current file differs from the recorded postimage ({actualHash})."));
+                    {
+                        // Only ordinary text replacements can be selectively undone.
+                        // Renames, creations and deletions still require exact state.
+                        if (UniversalAgentAccess.Current?.Collaborative != true || !edit.ExistedBefore ||
+                            edit.Operation is not ("replace_range" or "apply_patch" or "overwrite_file" or "revert_edit") ||
+                            FindVerifiedPreimage(paths,db,ws,edit.RelativePath,edit.AfterSha256) is not { } postimage)
+                            return Task.FromResult(ToolResult.Fail("conflict",
+                                $"Cannot undo '{editId}': current file differs from its recorded postimage; no verified merge base."));
+                        var preimagePath=ResolveBackupPath(paths,edit);
+                        if (!File.Exists(preimagePath) || !string.Equals(ComputeFileSha256(preimagePath),edit.BeforeSha256,StringComparison.OrdinalIgnoreCase))
+                            return Task.FromResult(ToolResult.Fail("backup_unavailable","Verified original snapshot is unavailable."));
+                        var original=LoadTextFile(preimagePath);
+                        var latest=LoadTextFile(full);
+                        if (!SameTextStyle(postimage,original) || !RoundTrips(original) ||
+                            !TryMergeSharedText(postimage,latest,original.Lines,out var merged))
+                            return Task.FromResult(ToolResult.Fail("undo_conflict","Undo overlaps newer changes or cannot preserve the exact text format. Nothing was written."));
+                        mergedUndo=JoinLinesPreservingStyle(merged!,latest.NewLine,latest.EndsWithNewLine);
+                        mergedEncoding=latest.Encoding;
+                        actualHash=latest.Sha256;
+                    }
                 }
 
                 string? originalSnapshot = null;
@@ -1150,8 +1195,10 @@ public static partial class EditingTools
                 // Undo is another mutation. First save its own postimage and manifest;
                 // never delete/rewrite directly and then attempt to mark it reverted.
                 var undoId = NewEditId();
-                var currentHash = existsNow ? edit.AfterSha256 : "none";
-                var restoredHash = edit.ExistedBefore ? edit.BeforeSha256 : "deleted";
+                var currentHash = actualHash;
+                var restoredHash = mergedUndo is not null
+                    ? Convert.ToHexStringLower(SHA256.HashData(EncodeText(mergedUndo,mergedEncoding!)))
+                    : edit.ExistedBefore ? edit.BeforeSha256 : "deleted";
                 var undoBackup = existsNow ? SaveBackupBytes(paths, ctx.SessionId, undoId, full) : null;
                 var restoredSnapshot = originalSnapshot;
                 var transactionResult = CommitSingleFileEdit(paths, guard, db, ctx.SessionId, ws,
@@ -1159,7 +1206,9 @@ public static partial class EditingTools
                     undoBackup, existsNow, 0, 0,
                     () =>
                     {
-                        if (restoredSnapshot is null)
+                        if (mergedUndo is not null)
+                            PortablePaths.AtomicWriteAllText(full,mergedUndo,mergedEncoding!);
+                        else if (restoredSnapshot is null)
                             File.Delete(full);
                         else
                             PortablePaths.AtomicRestoreBackupFile(restoredSnapshot, full);
@@ -1825,6 +1874,7 @@ public static partial class EditingTools
 
     private static void RecoverTransaction(PortablePaths paths, WorkspaceGuard guard, PatchTransaction tx, StateDatabase db)
     {
+        using var candidateRecovery = AgentCandidates.EnterRecovery(paths,tx.Workspace,tx.SessionId);
         using var workspaceLease = guard.UseInvocationWorkspace(tx.Workspace);
         // Preflight EVERY target before restoring any; a conflict must never cause
         // partial rollback of other files or destroy a newer external edit.

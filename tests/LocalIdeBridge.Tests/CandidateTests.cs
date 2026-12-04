@@ -1,0 +1,134 @@
+using System.Diagnostics;
+using System.Net.Http.Headers;
+using System.Text.Json.Nodes;
+using LocalIdeBridge.Core;
+using Xunit;
+
+namespace LocalIdeBridge.Tests;
+
+public sealed class CandidateTests
+{
+    private static async Task<string> Git(string root,params string[] args)
+    {
+        var psi=new ProcessStartInfo("git"){WorkingDirectory=root,UseShellExecute=false,
+            RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true};
+        foreach(var arg in args)psi.ArgumentList.Add(arg);
+        using var proc=Process.Start(psi)!;
+        var output=proc.StandardOutput.ReadToEndAsync();
+        var errors=proc.StandardError.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        Assert.True(proc.ExitCode==0,await errors);
+        return (await output).Trim();
+    }
+
+    private static HttpClient Client(string url,string key)
+    {
+        var c=new HttpClient{BaseAddress=new Uri(url.TrimEnd('/')+"/"),Timeout=TimeSpan.FromSeconds(120)};
+        c.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",key);
+        return c;
+    }
+
+    private static async Task<JsonNode> Call(HttpClient c,string tool,object args,string? candidate=null)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Post,"api/v1/tools/"+tool+"/invoke")
+        {Content=TestSandbox.JsonBody(args)};
+        if(candidate is not null)request.Headers.Add("X-RAMCA-Candidate",candidate);
+        using var response=await c.SendAsync(request);
+        return JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+    }
+    private static JsonNode Ok(JsonNode r){Assert.True(r["success"]!.GetValue<bool>(),r.ToJsonString());return r["data"]??new JsonObject();}
+    private static string Error(JsonNode r){Assert.False(r["success"]!.GetValue<bool>());return r["errorCode"]!.GetValue<string>();}
+    private static string Text(JsonNode n,string f)=>n[f]!.GetValue<string>();
+
+    private static async Task Seed(string root)
+    {
+        await Git(root,"init","-b","main");
+        await Git(root,"config","core.autocrlf","false");
+        await Git(root,"config","user.name","Fixture");
+        await Git(root,"config","user.email","fixture@local.invalid");
+        File.WriteAllText(Path.Combine(root,"seed.txt"),"original\n");
+        await Git(root,"add","--","seed.txt");
+        await Git(root,"-c","commit.gpgsign=false","commit","-m","Seed");
+    }
+
+    [Fact]
+    public async Task PrivateCandidatesStayIndependentAndOnlyApprovedExactCombinationReachesMain()
+    {
+        await using var sb=await TestSandbox.CreateAsync();
+        await Seed(sb.WorkspaceDir);
+        var main=await Git(sb.WorkspaceDir,"rev-parse","HEAD");
+        var url=await sb.Host.Universal.StartLocalAsync(default);
+        var (_,ak)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        var (_,bk)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        using var a=Client(url,ak);
+        using var b=Client(url,bk);
+        Ok(await Call(a,"agent_join",new{username="LEAD"}));
+        Ok(await Call(b,"agent_join",new{username="WORKER"}));
+
+        var ca=Ok(await Call(a,"candidate_create",new{title="Approach A"}));
+        var cb=Ok(await Call(b,"candidate_create",new{title="Approach B"}));
+        var ida=Text(ca,"candidateId");var idb=Text(cb,"candidateId");
+        var pa=Text(ca,"path");var pb=Text(cb,"path");
+        Assert.Equal(main,Text(ca,"baseCommit"));Assert.Equal(main,Text(cb,"baseCommit"));
+        Assert.NotEqual(pa,pb);
+        Assert.Equal("candidate_unavailable",Error(await Call(b,"read_file",new{path="seed.txt"},ida)));
+        Assert.Equal("workspace_violation",Error(await Call(b,"read_file",new{path="seed.txt",workspace=pa})));
+        var read=Ok(await Call(a,"read_file",new{path="seed.txt"},ida));
+        var sha=Text(read,"sha256");
+        Ok(await Call(a,"replace_range",new{path="seed.txt",startLine=1,endLine=1,newText="first",expectedSha256=sha},ida));
+        Ok(await Call(b,"create_file",new{path="second.txt",content="second"},idb));
+        Assert.Equal("original\n",File.ReadAllText(Path.Combine(sb.WorkspaceDir,"seed.txt")));
+        Assert.Equal("original\n",File.ReadAllText(Path.Combine(pb,"seed.txt")));
+        Assert.False(File.Exists(Path.Combine(pa,"second.txt")));
+        Assert.False(File.Exists(Path.Combine(sb.WorkspaceDir,"second.txt")));
+        Assert.Equal("candidate_dirty",Error(await Call(a,"candidate_submit",new{evidence="not committed"},ida)));
+        Ok(await Call(a,"git_commit",new{message="Candidate A",stageAll=true},ida));
+        Ok(await Call(b,"git_commit",new{message="Candidate B",stageAll=true},idb));
+        var sa=Ok(await Call(a,"candidate_submit",new{evidence="fixture verification"},ida));
+        var sbProposal=Ok(await Call(b,"candidate_submit",new{evidence="fixture verification"},idb));
+        Assert.Equal("candidate_frozen",Error(await Call(a,"create_file",new{path="late.txt",content="no"},ida)));
+        Assert.Contains("second.txt",Ok(await Call(a,"candidate_review",new{candidateId=idb})).ToJsonString());
+        Assert.Equal("authorization_required",Error(await Call(b,"candidate_integrate",new{candidateId=idb})));
+        Assert.Equal("approval_unavailable",Error(await Call(a,"candidate_integrate",new{candidateId=ida})));
+        Assert.Equal(main,await Git(sb.WorkspaceDir,"rev-parse","HEAD"));
+
+        var combined=Ok(await Call(a,"candidate_create",new{title="Combine",sources=new[]{ida,idb}}));
+        Assert.Null(combined["mergeFailure"]);
+        var combo=Text(combined,"candidateId");
+        Assert.Equal("first\n",File.ReadAllText(Path.Combine(Text(combined,"path"),"seed.txt")));
+        Assert.Equal("second",File.ReadAllText(Path.Combine(Text(combined,"path"),"second.txt")));
+        var proposed=Ok(await Call(a,"candidate_submit",new{evidence="combined content verified"},combo));
+        var target=Text(proposed,"submittedCommit");
+        sb.Host.WorkspaceApprovals.SetInteractive(true);
+        var denied=Call(a,"candidate_integrate",new{candidateId=combo});
+        var deadline=DateTime.UtcNow.AddSeconds(10);
+        while(sb.Host.WorkspaceApprovals.Pending is null&&DateTime.UtcNow<deadline&&!denied.IsCompleted)await Task.Delay(20);
+        var pending=sb.Host.WorkspaceApprovals.Pending;
+        Assert.NotNull(pending);
+        Assert.Equal("integration",pending.Kind);
+        Assert.Contains(target,pending.Details);
+        Assert.True(sb.Host.WorkspaceApprovals.Decide(pending.Id,false));
+        Assert.False((await denied)["success"]!.GetValue<bool>());
+        Assert.Equal(main,await Git(sb.WorkspaceDir,"rev-parse","HEAD"));
+
+        var approved=Call(a,"candidate_integrate",new{candidateId=combo});
+        deadline=DateTime.UtcNow.AddSeconds(10);
+        while(sb.Host.WorkspaceApprovals.Pending is null&&DateTime.UtcNow<deadline&&!approved.IsCompleted)await Task.Delay(20);
+        pending=sb.Host.WorkspaceApprovals.Pending;
+        Assert.NotNull(pending);
+        Assert.True(sb.Host.WorkspaceApprovals.Decide(pending.Id,true));
+        Ok(await approved);
+        Assert.Equal(target,await Git(sb.WorkspaceDir,"rev-parse","HEAD"));
+        Assert.Equal("main",await Git(sb.WorkspaceDir,"branch","--show-current"));
+        Assert.Equal("first\n",File.ReadAllText(Path.Combine(sb.WorkspaceDir,"seed.txt")));
+        Assert.Equal("second",File.ReadAllText(Path.Combine(sb.WorkspaceDir,"second.txt")));
+        Assert.Equal("integration_diverged",Error(await Call(a,"candidate_integrate",new{candidateId=ida})));
+        Assert.True(Directory.Exists(pa));Assert.True(Directory.Exists(pb));
+        Assert.Equal("submitted",Text(sa,"state"));Assert.Equal("submitted",Text(sbProposal,"state"));
+        var inverse=Ok(await Call(a,"candidate_create",new{title="Undo A only",undoCandidateId=ida}));
+        Assert.Null(inverse["mergeFailure"]);
+        Assert.Equal("original\n",File.ReadAllText(Path.Combine(Text(inverse,"path"),"seed.txt")));
+        Assert.Equal("second",File.ReadAllText(Path.Combine(Text(inverse,"path"),"second.txt")));
+        Assert.Equal(target,await Git(sb.WorkspaceDir,"rev-parse","HEAD"));
+    }
+}

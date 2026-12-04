@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using LocalIdeBridge.Protocols;
 using System.Text.Json;
 
 namespace LocalIdeBridge.Core;
@@ -56,7 +57,8 @@ public sealed class WorkspaceGuard : IDisposable
     {
         var normalized = NormalizeRoot(workspace);
         ValidateTrustableDirectory(normalized);
-        if (!_config.TrustedWorkspaces.Any(w =>
+        if (!AgentCandidates.IsRecoveryRoot(normalized) && UniversalAgentAccess.Current?.CanUseCandidate(normalized) != true &&
+            !_config.TrustedWorkspaces.Any(w =>
             string.Equals(NormalizeRoot(w.Path), normalized, PathComparison)))
             throw new WorkspaceViolationException("Operation workspace is not on the trusted-workspace list.");
         var prior = _invocationWorkspace.Value;
@@ -94,6 +96,12 @@ public sealed class WorkspaceGuard : IDisposable
 
         var entries = _config.TrustedWorkspaces;
         var byPath = Path.IsPathFullyQualified(workspacePathOrName) ? SafeNormalize(workspacePathOrName) : null;
+        if (byPath is not null && UniversalAgentAccess.Current?.CanUseCandidate(byPath)==true)
+        {
+            ValidateTrustableDirectory(byPath);
+            if (!Directory.Exists(byPath)) throw new WorkspaceViolationException("Candidate workspace is unavailable.");
+            return byPath;
+        }
         var match = byPath is null ? null : entries.FirstOrDefault(w =>
             string.Equals(NormalizeRoot(w.Path), byPath, PathComparison));
         if (match is null)
@@ -132,6 +140,9 @@ public sealed class WorkspaceGuard : IDisposable
     public string RegisterLiveWorkspace(string directoryPath, string? alias = null)
     {
         var full = NormalizeRoot(directoryPath);
+        var candidates=Path.Combine(_paths.SandboxDir,"ramca-candidates");
+        if (IsEqualOrInside(full,candidates) || IsEqualOrInside(candidates,full))
+            throw new WorkspaceViolationException("Managed candidate workspaces cannot be registered as ordinary trusted roots.");
         ValidateTrustableDirectory(full);
         if (!Directory.Exists(full))
             throw new DirectoryNotFoundException($"Workspace folder does not exist: {full}");
