@@ -14,12 +14,50 @@ Run dist/ramca-desktop/RAMCA.exe. For a separate portable home, use --home PATH.
 
 On a fresh portable home, the native setup wizard asks for a project folder, workspace name, explicit trust, Git-push preference, appearance and listener port (0 for automatic). The optional Check tools dialog probes installed development tools and connection diagnostics without installing them. Existing configurations are retained. Setup and next-launch changes use the same exclusive portable-state lease as the host.
 
-- **Copy invite** or Ctrl+I creates and verifies an account-free collaborative HTTPS invitation for the selected workspace and room. Ctrl+Alt+I creates a solo invitation. Connect opens the additional connection controls.
-- Connect also configures the optional existing OpenAI private tunnel using its ID and masked runtime-key input, copies the actual bound MCP endpoint, rotates owner credentials, and disables the private profile. Public invitations need no OpenAI account.
-- Workspaces can be added, renamed, selected and made the next default. Remove trust schedules removal on the next desktop launch, after shutdown; it never deletes project data or history. Active candidates or pending edit recovery defer removal. Trust through another registered parent remains effective.
-- After a declined or expired workspace approval, use Re-enable requests. Every subsequent request still needs explicit approval.
-- Activity includes Jobs, Calls, Sessions, Git and Errors. New session and Steering note operate on the local default session, not a named agent's identity. Read output opens job logs and recent direct-call execution logs; direct-call locators are bounded in memory and are not restored on restart.
-- Settings includes host autonomy, appearance, diagnostics, and Listener and resources. Port, job/read limits, timeouts, log and request limits are staged in a separate next-launch record and applied under the exclusive portable lease. Changes never restart an active host. If startup fails, the desktop offers a recovery settings dialog.
+### Layout at a glance
+
+| Area | Purpose |
+|---|---|
+| Header | Context bar **Workspace › Room** (+ new room), live status pills (Online / Writes paused, Git branch, active public keys), **Search** (Ctrl+K command palette), Pause/Resume writes, and the primary **Invite ▾** (team invitation, solo invitation, all connection options). |
+| Sidebar | Grouped navigation — *Work*: Home, Chat, Tasks, Changes, Candidates · *Run*: Console, Activity · *Manage*: Team, Workspaces, Settings — with live badges (unread messages, blocked/open tasks, candidates to review, errors or running jobs, active agents) and a **People** list with presence dots. Collapses to icons (Ctrl+B). |
+| Approval banner | Appears only when an owner decision is pending, with a countdown, **Review & approve** (green) and **Decline** (red). After a declined/expired request it offers **Re-enable requests**. |
+| Status bar | Toned status message with icon, listener URL (click to copy the MCP endpoint) and counters. Toasts confirm important results such as copied invitations. |
+
+### Pages
+
+- **Home** — mission control. KPI tiles (agents active, tasks, changes in 24 h, running jobs, errors, candidates to review), a *needs your attention* list (paused writes, reviews waiting, blocked tasks, failed jobs, first-agent onboarding), one **unified live feed** of messages, edits (+/− lines), commands, jobs, tasks, candidates, checkpoints and errors with filter chips (All · Messages · Edits · Commands · Tasks · Errors), collapsible real-time **agent cards** (presence, role, current task, edits, jobs, errors, recent work, Message / Permissions / Resume), and a quick composer. Double-click (or click ›) any feed item to open it where it lives.
+- **Chat** — conversation list (Everyone + one private thread per agent) with presence and unread badges; consistent per-agent name colours, kind tags (decision, blocker, review request, status, steering), day separators, grouped messages, delivery/acknowledgement receipts, draft per conversation, independent split view.
+- **Tasks** — board with Open / In progress / Blocked / Done lanes and task cards (owner avatar, lease, revision). The detail panel offers Assign…, Complete… (green), Block… (red) and More (Reopen, Edit). The task dialog opens on the chosen action and shows only the fields it needs.
+- **Changes** — journal filter (All / Live / Reverted) and search, file-operation icons, coloured +/− counts, unified or split diff with hunk navigation, and hash-verified undo with an exact preview.
+- **Candidates** — state pills, exact submitted diff, Integrate… (owner approval), Ask Director, Review gate…, and archive under More.
+- **Console** — owner shell for the selected workspace. Commands run through the same supervised `run_command` tool agents use (executable allow-list, host autonomy, timeouts, Job-Object cleanup, logs). Presets, history (↑/↓), Stop (Esc), Clear (Ctrl+L) and Full log.
+- **Activity** — **All** (one unified timeline), Jobs, Calls, Errors, Sessions and Git tabs with count badges, formatted details, log paging and job cancellation. New local session and steering note live under More.
+- **Team** — avatars, role pills, presence, permissions summary; Message, Permissions, Resume, and More (Change role…, Make Director, Revoke access…).
+- **Workspaces** — trusted folders with state pills (Available, Default, Missing, Removal pending); Open, Git status, Rename, Set default, and More (re-enable requests, remove trust). Remove trust schedules removal on the next desktop launch, after shutdown; it never deletes project data or history.
+- **Settings** — cards for Connection, Host autonomy (allowed/blocked pills), Appearance (preset buttons, applied on next launch), Listener & resources (staged for next launch) and Diagnostics & tools.
+
+### Shell commands for team agents
+
+Team (collaborative) invitations: the Director can use `run_command` by default, subject to the owner's host autonomy (*Allow commands*, *Allow shell scripts*). Workers and QA are denied until the Director approves the shell capability for that agent with `agent_policy` (`allowShell: true`); the owner can always block shell but cannot grant it. Reviewers remain read-only. Direct Git mutations on the shared checkout remain owner-only; agents commit inside private candidates. `create_directory` is not available to collaborative agents because it is not journaled; `create_file` creates any missing parent folders. Command side effects are logged but not journaled, so agents are instructed to use the journaled edit tools (`create_file`, `replace_range`, `apply_patch`, `delete_file`, `rename_file`) and to run mutating or experimental commands inside their candidate.
+
+### Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| Ctrl+K | Command palette (pages, actions, agents, workspaces) |
+| Ctrl+1 … Ctrl+9, Ctrl+, | Home, Chat, Tasks, Changes, Candidates, Console, Activity, Team, Workspaces, Settings |
+| Ctrl+I / Ctrl+Shift+I (or Ctrl+Alt+I) | Copy a team / solo invitation |
+| Ctrl+Shift+K | All connection options |
+| Ctrl+N · Ctrl+` · Ctrl+Shift+P · Ctrl+B | New task · Console · Pause/resume writes · Toggle sidebar |
+| Ctrl+R / F5 · F1 | Refresh · Shortcut list |
+
+### Interaction conventions
+
+- One primary (blue) action per view; green = approve/complete/integrate; red = destructive; amber = high impact.
+- Every control has a tooltip. Unavailable actions are never dead: hovering or clicking explains why (tooltip, balloon and status bar).
+- Destructive confirmations show a warning icon and never accept on Enter.
+- New session and Steering note operate on the local default session, not a named agent's identity. Read output opens job logs and recent direct-call execution logs; direct-call locators are bounded in memory and are not restored on restart.
+- Port, job/read limits, timeouts, log and request limits are staged in a separate next-launch record and applied under the exclusive portable lease. Changes never restart an active host. If startup fails, the desktop offers a recovery settings dialog.
 
 ## Implemented surfaces
 
@@ -43,7 +81,7 @@ See [Named collaboration](COLLABORATION.md) for workflows and [Release qualifica
     dotnet test tests/LocalIdeBridge.Tests/LocalIdeBridge.Tests.csproj -c Release
     RAMCA.exe --smoke-test PATH_TO_NEW_DISPOSABLE_DIRECTORY graphite
 
-Repeat the smoke test with violet, mono and light, using a new directory each time. Each starts an isolated host, renders eight surfaces, exercises authenticated board/edit operations, approval handlers and owner undo, and captures fixture screenshots and a short resource sample. It does not attach to the user's active host.
+Repeat the smoke test with violet, mono and light, using a new directory each time. Each starts an isolated host, renders ten surfaces (including Home and Console), exercises authenticated board/edit operations, approval handlers and owner undo, and captures fixture screenshots and a short resource sample. It does not attach to the user's active host.
 
 ## Scope
 

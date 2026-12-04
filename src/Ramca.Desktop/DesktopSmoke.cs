@@ -97,7 +97,7 @@ internal static class DesktopSmoke
                 form.SmokeApprove(true);
                 Require((await secondRequest).Success,"UI approval resolves exact request");
                 passed.Add("Desktop composer, private history and approve/decline handlers verified.");
-                foreach(var page in new[]{"Workspaces","Chat","Team","Tasks","Changes","Candidates","Activity","Settings"})
+                foreach(var page in new[]{"Home","Workspaces","Chat","Team","Tasks","Changes","Candidates","Console","Activity","Settings"})
                 {
                     form.SmokeNavigate(page);await Task.Delay(100);
                     using var bitmap=new Bitmap(form.ClientSize.Width,form.ClientSize.Height);

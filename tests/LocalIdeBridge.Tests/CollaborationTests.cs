@@ -63,7 +63,7 @@ public sealed class CollaborationTests
         var tools=catalog["tools"]!.AsArray();
         var boardSync=tools.Single(t=>Text(t!,"name")=="board_sync")!;
         Assert.Null(boardSync["inputSchema"]!["properties"]!["credential"]);
-        Assert.DoesNotContain(tools,t=>Text(t!,"name")=="run_command");
+        Assert.Contains(tools,t=>Text(t!,"name")=="run_command");
         Assert.Equal("candidate_required",Error(await Call(a,"git_commit",new{message="unsafe",stageAll=true})));
         Assert.Equal("authorization_required",Error(await Call(b,"board_sync",new{agentId=aid})));
         var initial=Success(await Call(a,"read_file",new{path="code.txt"}));
@@ -216,5 +216,48 @@ public sealed class CollaborationTests
             if(!string.IsNullOrWhiteSpace(path))File.WriteAllText(path,System.Text.Json.JsonSerializer.Serialize(metrics));
         }
         finally{foreach(var c in clients)c.Dispose();}
+    }
+
+    [Fact]
+    public async Task ShellRequiresDirectorApprovalForSubagents()
+    {
+        await using var sb=await TestSandbox.CreateAsync();
+        var url=await sb.Host.Universal.StartLocalAsync(default);
+        var (_,leadKey)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        var (_,workerKey)=sb.Host.Universal.Issue("disposable",collaborative:true);
+        using var lead=Client(url,leadKey);
+        using var worker=Client(url,workerKey);
+        var director=Success(await Call(lead,"agent_join",new{username="LEAD"}));
+        var joined=Success(await Call(worker,"agent_join",new{username="BUILDER"}));
+        Assert.Equal("coordinator",Text(director["agent"]!,"role"));
+        var workerId=Text(joined["agent"]!,"id");
+        var catalog=JsonNode.Parse(await worker.GetStringAsync("api/v1/tools"))!["tools"]!.AsArray();
+        Assert.Contains(catalog,t=>Text(t!,"name")=="run_command");
+        Assert.DoesNotContain(catalog,t=>Text(t!,"name")=="create_directory");
+        Assert.Contains("shell",LocalIdeBridge.Storage.AgentBoardStore.CapabilityGroups);
+
+        // The Director can use shell by default.
+        Success(await Call(lead,"run_command",new{command="git",arguments=new[]{"--version"}}));
+
+        // Subagents are denied until the Director approves the shell capability.
+        Assert.Equal("director_approval_required",Error(await Call(worker,"run_command",new{command="git",arguments=new[]{"--version"}})));
+        Success(await Call(lead,"agent_policy",new{targetAgentId=workerId,expectedRevision=0,denied=Array.Empty<string>(),allowShell=true}));
+        Success(await Call(worker,"run_command",new{command="git",arguments=new[]{"--version"}}));
+
+        // The owner can still block shell for that agent.
+        var room=sb.Host.Board.ListRooms(sb.WorkspaceDir).Single();
+        sb.Host.Board.SetPolicy(room,workerId,sb.Host.Board.GetPolicy(workerId).Revision,new[]{"shell"});
+        Assert.Equal("policy_denied",Error(await Call(worker,"run_command",new{command="git",arguments=new[]{"--version"}})));
+        sb.Host.Board.SetPolicy(room,workerId,sb.Host.Board.GetPolicy(workerId).Revision,Array.Empty<string>());
+
+        // Reviewers stay read-only even with the shell approval.
+        sb.Host.Board.ChangeMemberRole(room,workerId,"reviewer");
+        Assert.Equal("authorization_required",Error(await Call(worker,"run_command",new{command="git",arguments=new[]{"--version"}})));
+
+        // The Director can revoke the approval again.
+        sb.Host.Board.ChangeMemberRole(room,workerId,"worker");
+        var revision=sb.Host.Board.GetPolicy(workerId).Revision;
+        Success(await Call(lead,"agent_policy",new{targetAgentId=workerId,expectedRevision=revision,denied=Array.Empty<string>(),allowShell=false}));
+        Assert.Equal("director_approval_required",Error(await Call(worker,"run_command",new{command="git",arguments=new[]{"--version"}})));
     }
 }

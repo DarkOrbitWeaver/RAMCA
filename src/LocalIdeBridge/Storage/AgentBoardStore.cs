@@ -103,7 +103,8 @@ public sealed partial class AgentBoardStore
                 CREATE INDEX IF NOT EXISTS idx_board_agents_room ON board_agents(room_id);
                 CREATE TABLE IF NOT EXISTS board_policies (
                     agent_id TEXT PRIMARY KEY REFERENCES board_agents(id),
-                    revision INTEGER NOT NULL, owner_denied TEXT NOT NULL, director_denied TEXT NOT NULL
+                    revision INTEGER NOT NULL, owner_denied TEXT NOT NULL, director_denied TEXT NOT NULL,
+                    shell_granted INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS board_review_policies (
                     workspace TEXT PRIMARY KEY,revision INTEGER NOT NULL,
@@ -153,6 +154,18 @@ public sealed partial class AgentBoardStore
                 );
                 """;
             command.ExecuteNonQuery();
+            // Older board databases predate the Director shell approval flag.
+            // Adding it with default 0 keeps existing subagents denied.
+            using (var columns = conn.CreateCommand())
+            {
+                columns.CommandText = "SELECT COUNT(*) FROM pragma_table_info('board_policies') WHERE name='shell_granted';";
+                if (Convert.ToInt64(columns.ExecuteScalar()) == 0)
+                {
+                    using var alter = conn.CreateCommand();
+                    alter.CommandText = "ALTER TABLE board_policies ADD COLUMN shell_granted INTEGER NOT NULL DEFAULT 0;";
+                    alter.ExecuteNonQuery();
+                }
+            }
         }
     }
 
