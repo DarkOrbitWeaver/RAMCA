@@ -8,7 +8,7 @@ From the repository root, with the .NET 10 SDK on Windows:
 
     .\build.ps1
 
-Both executables are installed in the sibling RAMCA-Release folder. Launch RAMCA.exe there for desktop use. See [Build RAMCA](BUILD.md) to update an existing portable installation or stage release artifacts. Never run the portable home inside a project it needs to trust. Close the existing host before migrating or sharing its state.
+Double-click Build.cmd or run .\\build.ps1. Both executables are installed in the repository's release folder, using the same core and shared per-installation state outside the source tree. Launch release\\RAMCA.exe for desktop use or release\\LocalIdeBridge.exe for CLI. See [Build RAMCA](BUILD.md) for the shared state location and portable-installation options. Close the existing host before switching shells.
 
 ## Public access and pause writes
 

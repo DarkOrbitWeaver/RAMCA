@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$OutputDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'RAMCA-Release'),
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'release'),
     [ValidateSet('win-x64','win-arm64')][string]$Runtime = 'win-x64',
     [switch]$StageOnly
 )
@@ -8,9 +8,26 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($PSScriptRoot)
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 $separator = [IO.Path]::DirectorySeparatorChar
-if (!$StageOnly -and ($output.TrimEnd($separator) -eq $root.TrimEnd($separator) -or
-        $output.StartsWith($root.TrimEnd($separator) + $separator,[StringComparison]::OrdinalIgnoreCase))) {
-    throw 'The portable release must be outside the source repository. Use -StageOnly to build artifacts without starting a host.'
+$root = $root.TrimEnd($separator)
+$output = $output.TrimEnd($separator)
+$inside = $output.StartsWith($root + $separator,[StringComparison]::OrdinalIgnoreCase)
+if (!$StageOnly -and ($output -eq $root -or ($inside -and $output -ne (Join-Path $root 'release')))) {
+    throw 'Use the repository release folder or an output folder outside the checkout.'
+}
+$marker = Join-Path $output 'ramca.local-state'
+$localState = $inside -or [IO.File]::Exists($marker)
+$state = $output
+if (!$StageOnly -and $localState) {
+    if (![IO.File]::Exists($marker) -and ((Test-Path (Join-Path $output 'config.json')) -or (Test-Path (Join-Path $output 'data')))) {
+        throw 'Existing portable state found in release. Move that installation outside the checkout before building.'
+    }
+    $localData = [Environment]::GetFolderPath('LocalApplicationData')
+    if (!$localData) { throw 'Local application data is unavailable.' }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($output.ToUpperInvariant()))).Replace('-','').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+    $state = Join-Path $localData ('RAMCA\instances\' + $hash)
 }
 $stage = Join-Path $root ('dist\release-' + [guid]::NewGuid().ToString('N'))
 $cli = Join-Path $stage 'cli'
@@ -37,12 +54,15 @@ if ($StageOnly) {
 $lock = $null
 $staged = @()
 try {
-    $data = Join-Path $output 'data'
+    $data = Join-Path $state 'data'
     [void][IO.Directory]::CreateDirectory($data)
     try {
         $lock = [IO.File]::Open((Join-Path $data 'host.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     } catch {
         throw "A RAMCA host may be running in $output. Close it before updating."
+    }
+    if ($localState -and ![IO.File]::Exists($marker)) {
+        [IO.File]::WriteAllText($marker,'RAMCA uses per-installation local application data.')
     }
     foreach ($name in @('RAMCA.exe','LocalIdeBridge.exe')) {
         $target = Join-Path $output $name
@@ -70,7 +90,8 @@ try {
         }
         throw
     }
-    Write-Host "Installed both executables in $output. Existing portable state was retained."
+    Write-Host "Installed both executables in $output."
+    Write-Host "Shared runtime state: $state (existing state retained)."
     Write-Host 'Run RAMCA.exe (desktop) or LocalIdeBridge.exe (legacy CLI), not both at once.'
 } finally {
     foreach ($item in $staged) {
@@ -78,3 +99,5 @@ try {
     }
     if ($null -ne $lock) { $lock.Dispose() }
 }
+# Only remove this invocation's generated staging directory after success.
+Remove-Item -LiteralPath $stage -Recurse -Force

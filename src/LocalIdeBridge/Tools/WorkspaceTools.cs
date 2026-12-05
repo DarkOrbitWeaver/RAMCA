@@ -29,6 +29,7 @@ public static class WorkspaceTools
             if (name is "Library" or "Temp" or "Logs" or "UserSettings") return true;
         }
         if (DefaultIgnoredDirs.Contains(name)) return true;
+        if (File.Exists(Path.Combine(directory, PortablePaths.LocalStateMarker))) return true;
         if (atRoot && name is "Binaries" or "Intermediate" or "Saved" or "DerivedDataCache")
             return Directory.EnumerateFiles(workspace, "*.uproject", SearchOption.TopDirectoryOnly).Any();
         return false;

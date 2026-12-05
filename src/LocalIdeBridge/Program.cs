@@ -262,7 +262,7 @@ public static class Program
               The URL is a configured default and may differ from the running host/tunnel endpoint.
               """
             : ConnectionInstructions.BuildClientTemplateOffline(
-                client, baseUrl, Environment.ProcessPath ?? Path.Combine(paths.RootDir, "LocalIdeBridge.exe"));
+                client, baseUrl, Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "LocalIdeBridge.exe" : "LocalIdeBridge"), paths.RootDir);
 
         if (SetupWizard.HasFlag(args, "--copy"))
         {

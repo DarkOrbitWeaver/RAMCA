@@ -3,6 +3,7 @@ bin/
 obj/
 publish/
 dist/
+/release/
 
 # Runtime portable state (never commit secrets or runtime logs)
 config.json

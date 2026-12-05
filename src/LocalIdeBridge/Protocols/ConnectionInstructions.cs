@@ -12,17 +12,20 @@ namespace LocalIdeBridge.Protocols;
 /// </summary>
 public sealed class ConnectionInstructions
 {
+    private readonly PortablePaths _paths;
     private readonly AppConfig _config;
     private readonly WorkspaceGuard _guard;
     private readonly ToolRegistry _registry;
     private readonly TunnelManager _tunnel;
 
     public ConnectionInstructions(
+        PortablePaths paths,
         AppConfig config,
         WorkspaceGuard guard,
         ToolRegistry registry,
         TunnelManager tunnel)
     {
+        _paths = paths;
         _config = config;
         _guard = guard;
         _registry = registry;
@@ -169,10 +172,10 @@ public sealed class ConnectionInstructions
     }
 
     public string BuildClientTemplate(string clientName)
-        => BuildClientTemplateOffline(clientName, GetEffectiveBaseUrl(), Environment.ProcessPath ?? @"C:\LocalIdeBridge\LocalIdeBridge.exe");
+        => BuildClientTemplateOffline(clientName, GetEffectiveBaseUrl(), Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "LocalIdeBridge.exe" : "LocalIdeBridge"), _paths.RootDir);
 
     // Safe to call from the CLI while a separate host owns the portable state.
-    public static string BuildClientTemplateOffline(string clientName, string baseUrl, string exePath)
+    public static string BuildClientTemplateOffline(string clientName, string baseUrl, string exePath, string home)
     {
         var mcpUrl = $"{baseUrl}/mcp";
         return clientName.Trim().ToLowerInvariant() switch
@@ -198,7 +201,7 @@ public sealed class ConnectionInstructions
                   "mcpServers": {
                     "localidebridge": {
                       "command": "{{exePath.Replace("\\", "\\\\")}}",
-                      "args": ["mcp-stdio", "--home", "{{AppContext.BaseDirectory.TrimEnd('\\', '/').Replace("\\", "\\\\")}}"]
+                      "args": ["mcp-stdio", "--home", "{{home.Replace("\\", "\\\\")}}"]
                     }
                   }
                 }

@@ -201,7 +201,7 @@ public sealed class WorkbenchHost : IAsyncDisposable
                 }
             ));
             Universal = new UniversalAgentGateway(Paths, Config, Guard, Database, Registry, ProcessSupervisor, Candidates);
-            Instructions = new ConnectionInstructions(Config, Guard, Registry, Tunnel);
+            Instructions = new ConnectionInstructions(Paths, Config, Guard, Registry, Tunnel);
             Mcp = new McpServer(Config, Guard, Database, Registry, Instructions, Logger);
         }
         catch

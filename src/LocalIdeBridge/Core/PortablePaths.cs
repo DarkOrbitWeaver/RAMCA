@@ -34,7 +34,7 @@ public sealed class PortablePaths
         {
             // For single-file published executables, AppContext.BaseDirectory resolves
             // to the directory containing LocalIdeBridge.exe, never the extraction cache.
-            candidate = AppContext.BaseDirectory;
+            candidate = ResolveDefaultRoot(AppContext.BaseDirectory, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
         }
 
         RootDir = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -51,6 +51,21 @@ public sealed class PortablePaths
         SandboxDir = Path.Combine(RootDir, "sandbox");
         ToolsDir = Path.Combine(RootDir, "tools");
         DocsDir = Path.Combine(RootDir, "docs");
+    }
+
+    public const string LocalStateMarker = "ramca.local-state";
+
+    // A repository release contains binaries only. Keep its private host state
+    // outside the checkout, while ordinary copied executables stay portable.
+    public static string ResolveDefaultRoot(string executableDirectory, string localAppData)
+    {
+        var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(executableDirectory));
+        if (!File.Exists(Path.Combine(directory, LocalStateMarker))) return directory;
+        if (string.IsNullOrWhiteSpace(localAppData))
+            throw new InvalidOperationException("Local application data is unavailable. Use --home to select a private state directory.");
+        var identity = OperatingSystem.IsWindows() ? directory.ToUpperInvariant() : directory;
+        var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)));
+        return Path.Combine(localAppData, "RAMCA", "instances", hash);
     }
 
     public void EnsureDirectories()

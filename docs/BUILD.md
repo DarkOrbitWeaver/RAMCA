@@ -1,23 +1,28 @@
 # Building RAMCA
 
-Use the desktop application for daily work. The CLI remains a separate executable with the same host and portable state format.
-
-On Windows with the .NET 10 SDK:
+Install the .NET 10 SDK on Windows, clone the repository, and double-click **Build.cmd**. Alternatively, run from PowerShell:
 
 ```powershell
 .\build.ps1
 ```
 
-The default destination is the sibling folder `RAMCA-Release`, outside the source repository. It contains `RAMCA.exe` and `LocalIdeBridge.exe`. On first launch, the host creates its portable state beside the executables. Do not run two hosts against the same home. Keep this folder outside any project you want to trust.
+Both self-contained executables are built from the same source and installed in the repository's `release` directory:
 
-To update an existing portable installation, close the application first, then run:
+- `release\RAMCA.exe` — desktop application.
+- `release\LocalIdeBridge.exe` — CLI application.
+
+Both use the same core, tools, configuration, and runtime state. Run one host at a time. The CLI can also act as a client of the running host. You need the SDK to build, not to run the published executables.
+
+The generated `ramca.local-state` marker makes both executables use a shared, per-release-path directory under `%LOCALAPPDATA%\RAMCA\instances`. This keeps credentials, databases, and managed candidates out of the source tree, so RAMCA can trust its own checkout. Settings displays the actual state directory. Rebuilding preserves it. Moving the release folder changes its default state location. An explicit `--home` or `LOCALIDEBRIDGE_HOME` overrides the default; keep that state outside trusted projects.
+
+To update a separate existing portable installation, close its host and run:
 
 ```powershell
 .\build.ps1 -OutputDirectory 'C:\path\to\RAMCA'
 ```
 
-Existing configuration, credentials, logs, and history are retained. Back up your portable state before updates. The script preserves displaced executables as versioned `.previous-*` backups. It never kills the running host.
+Existing portable state is retained. Back up state before moving installations. The build does not migrate credentials, kill running hosts, or overwrite a running executable. It preserves replaced executables as versioned backups and removes only its own staging directory after successful installation.
 
-For CI or inspection only, use `-StageOnly` to build both binaries in one disposable package below `dist`. Do not use that in-repository directory as a live portable home when developing RAMCA itself. The script builds before installing; an unsuccessful publish does not overwrite your installed binaries.
+Use `-StageOnly` for CI or disposable test packages under `dist`. Do not run a normal host from a staging package inside its source checkout.
 
-The two icon resources are generated from the original `logo.png` and the native double-diamond mark. To regenerate them, run `scripts\Make-Icons.ps1`.
+The icon resources are generated from `logo.png` and the double-diamond mark. To regenerate them, run `scripts\Make-Icons.ps1`.
