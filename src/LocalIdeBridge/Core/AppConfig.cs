@@ -57,6 +57,16 @@ public sealed class AppConfig
         }
     }
     public IntegrationSettings Integrations { get; set; } = new();
+    public void SaveSupervisorPublicAccess(PortablePaths paths, bool enabled)
+    {
+        lock (_workspaceConfigLock)
+        {
+            var copy=JsonSerializer.Deserialize<AppConfig>(JsonSerializer.Serialize(this,JsonOptions),JsonOptions)!;
+            copy.Integrations.PublicInvitationsEnabled=enabled;
+            copy.Save(paths);
+            Integrations.PublicInvitationsEnabled=enabled;
+        }
+    }
     public void SaveSupervisorToolPreferences(PortablePaths paths,string resultMode,string profile)
     {
         if(resultMode is not ("auto" or "text" or "structured") || profile is not ("standard" or "compact"))
@@ -314,6 +324,7 @@ public sealed class TuiSettings
 
 public sealed class IntegrationSettings
 {
+    public bool PublicInvitationsEnabled { get; set; } = true;
     public bool EnableRoslynSemantic { get; set; } = true;
     public bool EnableOpenApi { get; set; } = true;
     public bool EnableMcpSseStream { get; set; } = true;

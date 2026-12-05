@@ -15,13 +15,14 @@ internal sealed partial class MainWindow:Form
     private readonly CancellationTokenSource lifetime=new();
     private readonly System.Windows.Forms.Timer timer=new(){Interval=500};
     private readonly ComboBox workspacePicker=Theme.Combo(),roomPicker=Theme.Combo();
-    private readonly Pill serverPill=new("Starting…",Tone.Muted,true),gitPill=new("Git · not checked",Tone.Muted),keysPill=new("",Tone.Info);
+    private readonly Pill serverPill=new("Starting…",Tone.Muted,true),gitPill=new("Git · not checked",Tone.Muted);
     private readonly Label status=Theme.Label("Starting RAMCA…",true,Theme.Small),statusRight=Theme.Label("",true,Theme.Small),endpointLabel=Theme.Label("",true,Theme.Small);
     private readonly IconView statusIcon=new("info",Tone.Muted,16){Soft=false};
     private readonly Panel content=Theme.Surface(Theme.Base),approval=Theme.Surface(Theme.ApprovalSurface);
     private readonly Label approvalText=Theme.Label("",false,Theme.Body);
     private readonly IconView approvalIcon=new("shield",Tone.Warning,30);
-    private readonly RamcaButton approveButton,declineButton,pauseButton,inviteButton,paletteButton,newRoomButton,sidebarToggle;
+    private readonly RamcaButton approveButton,declineButton,pauseButton,inviteButton,paletteButton,newRoomButton,sidebarToggle,publicSwitch,publicKeysButton;
+    private Task? publicAccessTask;
     private readonly Panel sidebar=Theme.Surface(Theme.Bar);
     private readonly FlowLayoutPanel navPanel=Theme.Flow(true),sidebarAgents=Theme.Flow(true);
     private readonly Dictionary<string,Control> pages=new();
@@ -102,7 +103,10 @@ internal sealed partial class MainWindow:Form
         top.Controls.Add(left,0,0);
         var right=Theme.Flow();
         Theme.Tip(serverPill,"Listener state. Paused means new write operations are refused until you resume.");
-        right.Controls.Add(serverPill);right.Controls.Add(keysPill);keysPill.Visible=false;
+        right.Controls.Add(serverPill);
+        publicSwitch=Theme.Button("Public off",TogglePublicAccess,"lock",ButtonKind.Secondary,"Disable or enable public invitations. Private ChatGPT and local owner clients are unaffected.");
+        publicKeysButton=Theme.IconButton("key",OpenPublicKeys,"Manage public invitation keys");
+        right.Controls.Add(publicSwitch);right.Controls.Add(publicKeysButton);
         paletteButton=Theme.IconButton("search",OpenPalette,"Find anything (Ctrl+K)",ButtonKind.Secondary);
         pauseButton=Theme.IconButton("pause",TogglePause,"Pause new write operations for every agent (Ctrl+Shift+P)",ButtonKind.Secondary);
         inviteButton=Theme.Button("Connect",OpenConnections,"invite",ButtonKind.Primary,"Connect an assistant or manage existing connections");
@@ -258,14 +262,14 @@ internal sealed partial class MainWindow:Form
     }
     private void SetReady(bool ready)
     {
-        foreach(var b in new[]{pauseButton,inviteButton,paletteButton,newRoomButton})b.BlockedReason=ready?null:"RAMCA is still starting.";
+        foreach(var b in new[]{pauseButton,inviteButton,paletteButton,newRoomButton,publicSwitch,publicKeysButton})b.BlockedReason=ready?null:"RAMCA is still starting.";
         workspacePicker.Enabled=ready;roomPicker.Enabled=ready;sidebar.Enabled=ready;
     }
     private void InvalidateSnapshot()=>Interlocked.Exchange(ref dirty,1);
     private void Tick()
     {
         if(closing||host is null)return;
-        RenderApproval();
+        RenderApproval();UpdatePublicControls();
         ticks++;
         // One bounded snapshot poll for the whole desktop, not per pane or AI.
         // Tool completion, log and local owner actions invalidate immediately. A slow 30s fallback detects external state changes without idle churn.
@@ -337,8 +341,7 @@ internal sealed partial class MainWindow:Form
             pauseButton.IconKey=pauseIcon;pauseButton.Kind=paused?ButtonKind.Warning:ButtonKind.Secondary;
             pauseButton.Tip=paused?"Resume write operations (Ctrl+Shift+P)":"Pause new write operations for every agent (Ctrl+Shift+P)";pauseButton.Invalidate();
         }
-        var keys=Host.Universal.ActiveSessionCount;
-        keysPill.Visible=keys>0;keysPill.Set(Fmt.Plural(keys,"public key"),Tone.Info,"Active public invitation keys. Revoke them from Invite › All connection options.");
+        UpdatePublicControls();
         if(!Same(lastGitWorkspace,s.Workspace)){lastGitWorkspace=s.Workspace;gitPill.Set("Git · not checked",Tone.Muted,"Use Workspaces › Git status to inspect the branch.");}
         var activeJobs=s.Jobs.Count(j=>j.Status is "running" or "queued");
         statusRight.Text=$"{Fmt.Plural(s.Agents.Length,"agent")}  ·  {Fmt.Plural(activeJobs,"active job")}  ·  {Host.Registry.TotalInvocations} calls";
@@ -549,6 +552,41 @@ internal sealed partial class MainWindow:Form
         try{Clipboard.SetText(Host.BoundLocalUrl.TrimEnd('/')+"/mcp");Notify("Local MCP endpoint copied.",Tone.Success);}
         catch(Exception ex){SetStatus(Host.Credentials.Redact(ex.Message),true);}
     }
+    private void UpdatePublicControls()
+    {
+        if(host is null||closing)return;
+        var enabled=Host.Universal.PublicEnabled;
+        var count=Host.Universal.ActiveSessionCount;
+        bool busy=publicAccessTask is {IsCompleted:false};
+        var label=busy?"Switching…":!enabled?"Public off":count==0?"Public ready":$"Public · {count}";
+        var kind=enabled&&count>0?ButtonKind.Warning:enabled?ButtonKind.Secondary:ButtonKind.Ghost;
+        if(publicSwitch.Text!=label||publicSwitch.Kind!=kind){publicSwitch.Text=label;publicSwitch.Kind=kind;publicSwitch.IconKey=enabled?"link":"lock";publicSwitch.Invalidate();}
+        publicSwitch.BlockedReason=busy?"Updating public access…":null;
+        publicSwitch.Tip=enabled?"Turn off public access now. All public keys are revoked. Private ChatGPT stays connected.":"Enable new public invitations. Old keys remain revoked.";
+        publicKeysButton.Tip=$"Manage {count} active public invitation key(s)";
+    }
+    private void OpenPublicKeys()
+    {
+        if(host is null||closing)return;
+        using var dlg=new PublicKeysDialog(Host);dlg.ShowDialog(this);UpdatePublicControls();InvalidateSnapshot();
+    }
+    private void TogglePublicAccess()
+    {
+        if(host is null||closing||publicAccessTask is {IsCompleted:false})return;
+        var enable=!Host.Universal.PublicEnabled;
+        publicAccessTask=ChangePublicAccessAsync(enable);
+        UpdatePublicControls();
+    }
+    private async Task ChangePublicAccessAsync(bool enable)
+    {
+        try
+        {
+            await Host.Universal.SetPublicEnabledAsync(enable);
+            Notify(enable?"Public invitations enabled. No old keys restored.":"Public access off. All public keys revoked. Private ChatGPT unaffected.",Tone.Success);
+        }
+        catch(Exception ex){SetStatus(Host.Credentials.Redact(ex.Message),true);}
+        finally{InvalidateSnapshot();}
+    }
     private async void RevokePublic()
     {
         if(host is null||!Dialogs.Confirm(this,"Revoke public invitations?","Every public invitation key stops working immediately. Saved work and board history remain. The private ChatGPT tunnel is not affected.","Revoke all",Tone.Danger))return;
@@ -672,6 +710,7 @@ internal sealed partial class MainWindow:Form
             if(editPreviewTask is not null)await editPreviewTask;
             if(candidatePreviewTask is not null)await candidatePreviewTask;
             if(activityPreviewTask is not null)await activityPreviewTask;
+            if(publicAccessTask is not null)await publicAccessTask;
             if(actionTask is not null){try{await actionTask;}catch{}}
             if(consoleTask is not null){try{await consoleTask;}catch{}}
             if(host is not null)

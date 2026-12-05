@@ -157,6 +157,50 @@ public sealed class UniversalAgentTests
         Assert.False(File.Exists(Path.Combine(sandbox.Paths.DataDir, "connection-instructions.md")));
     }
 
+    [Fact]
+    public async Task OwnerCanInspectAndRevokeIndividualKeysAndPersistPublicLockdown()
+    {
+        await using var sandbox = await TestSandbox.CreateAsync();
+        var gateway = sandbox.Host.Universal;
+        var url = await gateway.StartLocalAsync(default);
+        var (first, key1) = gateway.Issue("disposable");
+        var (second, key2) = gateway.Issue("disposable", collaborative:true);
+        using var owner = sandbox.CreateClient();
+        using var one = Client(url,key1);
+        using var two = Client(url,key2);
+        Assert.Equal(HttpStatusCode.OK,(await one.GetAsync("api/v1/info")).StatusCode);
+        var keys = gateway.ListActiveInvitations();
+        Assert.Equal(2,keys.Length);
+        Assert.NotNull(keys.Single(x=>x.Id==first.Id).LastRequestUtc);
+        var metadata = System.Text.Json.JsonSerializer.Serialize(keys);
+        Assert.DoesNotContain(key1,metadata);
+        Assert.DoesNotContain(key2,metadata);
+        Assert.True(gateway.RevokeInvitation(first.Id));
+        Assert.False(gateway.RevokeInvitation(first.Id));
+        Assert.True(first.Cancellation.IsCancellationRequested);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await one.GetAsync("api/v1/info")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,(await two.GetAsync("api/v1/info")).StatusCode);
+
+        await gateway.SetPublicEnabledAsync(false);
+        Assert.False(gateway.PublicEnabled);
+        Assert.Empty(gateway.ListActiveInvitations());
+        Assert.True(second.Cancellation.IsCancellationRequested);
+        Assert.False(AppConfig.Load(sandbox.Paths).Integrations.PublicInvitationsEnabled);
+        Assert.Throws<InvalidOperationException>(()=>gateway.Issue("disposable"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>gateway.ShareAsync("disposable"));
+        Assert.Equal(HttpStatusCode.OK,(await owner.GetAsync("api/v1/tools")).StatusCode);
+        // Even if a local listener is started, revoked keys must not authenticate.
+        var lockedUrl = await gateway.StartLocalAsync(default);
+        using var locked = Client(lockedUrl,key2);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await locked.GetAsync("api/v1/info")).StatusCode);
+        await gateway.SetPublicEnabledAsync(true);
+        Assert.True(AppConfig.Load(sandbox.Paths).Integrations.PublicInvitationsEnabled);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await locked.GetAsync("api/v1/info")).StatusCode);
+        var (_,freshKey)=gateway.Issue("disposable");
+        using var fresh=Client(lockedUrl,freshKey);
+        Assert.Equal(HttpStatusCode.OK,(await fresh.GetAsync("api/v1/info")).StatusCode);
+    }
+
     private sealed class QuickTunnelFactAttribute : FactAttribute
     {
         public QuickTunnelFactAttribute()

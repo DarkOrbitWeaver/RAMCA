@@ -127,7 +127,10 @@ public sealed class UniversalAgentAccess
     public static UniversalAgentAccess? Current => Ambient.Value;
     public string Id { get; } = Guid.NewGuid().ToString("N");
     public string Workspace { get; }
+    public DateTimeOffset CreatedUtc { get; } = DateTimeOffset.UtcNow;
     public DateTimeOffset ExpiresUtc { get; }
+    private long _lastRequestTicks;
+    public DateTimeOffset? LastRequestUtc => Interlocked.Read(ref _lastRequestTicks) is var ticks && ticks != 0 ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
     public CancellationToken Cancellation => _revoked.Token;
     public bool IsActive => !_revoked.IsCancellationRequested && DateTimeOffset.UtcNow < ExpiresUtc;
 
@@ -162,7 +165,10 @@ public sealed class UniversalAgentAccess
         {
             long minute = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
             if (_minute != minute) { _minute = minute; _requests = 0; }
-            return IsActive && _requests < requestsPerMinute && ++_requests <= requestsPerMinute;
+            if (!IsActive || _requests >= requestsPerMinute) return false;
+            _requests++;
+            Interlocked.Exchange(ref _lastRequestTicks,DateTimeOffset.UtcNow.Ticks);
+            return true;
         }
     }
 

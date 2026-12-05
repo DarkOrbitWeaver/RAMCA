@@ -10,6 +10,14 @@ From the repository root, with the .NET 10 SDK on Windows:
 
 Both executables are installed in the sibling RAMCA-Release folder. Launch RAMCA.exe there for desktop use. See [Build RAMCA](BUILD.md) to update an existing portable installation or stage release artifacts. Never run the portable home inside a project it needs to trust. Close the existing host before migrating or sharing its state.
 
+## Public access and pause writes
+
+The header's Public control turns temporary public invitations off or on. Turning it off rejects new public authentication, revokes every existing public key, cancels their access scopes, stops the public listener and tunnel, and saves the preference. Turning it back on permits new invitations; it never restores revoked keys. The private ChatGPT tunnel and local owner clients remain separate. Previously completed work cannot be recalled.
+
+The key button beside Public opens the active invitation manager: project, mode or attached agent, expiry, and last admitted request. Last request includes verification and is not proof that an AI chat is connected. Plaintext keys are never shown or recoverable there. Revoke one key without disrupting other invitations.
+
+Pause writes is independent: it refuses new mutating tool calls across the host, while reads and recovery actions (undo and cancellation) remain available. Work already running may finish. It is not a network disconnect.
+
 ## First launch and daily use
 
 On a fresh portable home, the native setup wizard asks for a project folder, workspace name, explicit trust, Git-push preference, appearance and listener port (0 for automatic). The optional Check tools dialog probes installed development tools and connection diagnostics without installing them. Existing configurations are retained. Setup and next-launch changes use the same exclusive portable-state lease as the host.

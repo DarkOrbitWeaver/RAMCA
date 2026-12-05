@@ -481,7 +481,7 @@ internal sealed class ConnectionDialog:Form
 
         string? NeedWorkspace()
         {
-            return workspace is null ? "Select a trusted workspace first." : null;
+            return !host.Universal.PublicEnabled ? "Public access is off. Enable it in Manage public keys." : workspace is null ? "Select a trusted workspace first." : null;
         }
 
         options.Controls.Add(Theme.Section("ChatGPT"));
@@ -504,7 +504,8 @@ internal sealed class ConnectionDialog:Form
             "Private MCP connection using an OpenAI tunnel.");
         if(configured) Option("settings",Tone.Neutral,"Change tunnel credentials","Use a new tunnel ID or runtime key. This restarts the private connection.","Edit…",ChangePrivate,ButtonKind.Secondary,"Replace saved tunnel configuration");
 
-        options.Controls.Add(Theme.Section("Other AI assistants · temporary invitations"));
+        options.Controls.Add(Theme.Section("Public access · temporary invitations"));
+        Option("shield",Tone.Warning,"Manage public keys","See active invitations, expiry and last request; revoke individually or disable public access.","Manage…",ManagePublicKeys,ButtonKind.Secondary,"Does not affect the private ChatGPT tunnel");
         Option("team", Tone.Accent, "Collaborative team",
             "Multiple assistants with names, tasks, messages and change review.",
             "Copy invite", () => Share(true), ButtonKind.Primary,
@@ -522,16 +523,13 @@ internal sealed class ConnectionDialog:Form
             host.BoundLocalUrl.TrimEnd('/') + "/mcp",
             "Copy", CopyEndpoint, ButtonKind.Secondary, "The actual bound endpoint");
 
-        securityToggle = Theme.Button("Security & keys", ToggleSecurity, "chevron-right", ButtonKind.Ghost, "Owner key, rotation and revocation");
+        securityToggle = Theme.Button("Advanced credentials", ToggleSecurity, "chevron-right", ButtonKind.Ghost, "Owner key, rotation and revocation");
         securityToggle.Margin = new Padding(0, 16, 0, 6);
         options.Controls.Add(securityToggle);
 
         security.Add(Option("key", Tone.Warning, "Copy permanent owner key",
             "Privileged credential — for trusted local clients only.",
             "Copy…", CopyOwnerKey, ButtonKind.Warning, "Never share it with an untrusted agent"));
-        security.Add(Option("close", Tone.Danger, "Revoke all public invitations",
-            "Stops universal access without closing the private ChatGPT tunnel.",
-            "Revoke…", Revoke, ButtonKind.Danger, "Every public invitation key stops working"));
         security.Add(Option("refresh", Tone.Danger, "Rotate owner key",
             "Invalidates existing owner keys and restarts the configured private tunnel.",
             "Rotate…", RotateOwnerKey, ButtonKind.Danger, "Clients must reconnect with the new key"));
@@ -849,20 +847,10 @@ internal sealed class ConnectionDialog:Form
         });
     }
 
-    private async void Revoke()
+    private void ManagePublicKeys()
     {
-        if (!Dialogs.Confirm(this, "Revoke universal access?",
-            "All public invitation keys become invalid immediately. Saved work remains.",
-            "Revoke all", Tone.Danger))
-        {
-            return;
-        }
-
-        await Run(async () =>
-        {
-            await host.Universal.StopSharingAsync();
-            SetState("Public access revoked.", Tone.Success);
-        });
+        using var dialog=new PublicKeysDialog(host);dialog.ShowDialog(this);
+        foreach(var (button,blocked) in blockers)button.BlockedReason=blocked();
     }
 
     private async Task Run(Func<Task> action)

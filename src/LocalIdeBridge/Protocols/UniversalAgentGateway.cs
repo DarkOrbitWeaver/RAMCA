@@ -15,6 +15,8 @@ using LocalIdeBridge.Tools;
 namespace LocalIdeBridge.Protocols;
 
 public sealed record UniversalConnection(string Instructions, UniversalAgentAccess Access);
+public sealed record PublicInvitationInfo(string Id, string Workspace, bool Collaborative, string RoomName,
+    string? Username, DateTimeOffset CreatedUtc, DateTimeOffset ExpiresUtc, DateTimeOffset? LastRequestUtc);
 
 /// <summary>On-demand HTTP-only listener. The public tunnel never forwards to
 /// the normal MCP/HTTP listener, and never accepts the permanent RAMCA key.</summary>
@@ -34,18 +36,73 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
     private WebApplication? _app;
     private string? _localUrl, _publicUrl;
     private bool _closed;
+    private bool _publicEnabled;
+    private readonly SemaphoreSlim _accessChange = new(1, 1);
 
     public UniversalAgentGateway(PortablePaths paths, AppConfig config, WorkspaceGuard guard,
         StateDatabase db, ToolRegistry registry, ChildProcessSupervisor supervisor, AgentCandidates candidates)
     {
         _paths = paths;
         _config = config;
+        _publicEnabled = config.Integrations.PublicInvitationsEnabled;
         _guard = guard;
         _db = db;
         _registry = registry;
         _candidates = candidates;
         _tunnel = new UniversalQuickTunnel(paths, supervisor);
         _tunnel.UnexpectedExit += RevokeSessions;
+    }
+
+    public bool PublicEnabled { get { lock (_gate) return _publicEnabled; } }
+
+    public PublicInvitationInfo[] ListActiveInvitations()
+    {
+        lock (_gate) return _sessions.Where(s=>s.IsActive).Select(s=>new PublicInvitationInfo(s.Id,s.Workspace,s.Collaborative,s.RoomName,s.Username,s.CreatedUtc,s.ExpiresUtc,s.LastRequestUtc)).ToArray();
+    }
+
+    public bool RevokeInvitation(string id)
+    {
+        UniversalAgentAccess? session;
+        lock (_gate)
+        {
+            session=_sessions.FirstOrDefault(s=>s.Id==id);
+            if(session is null)return false;
+            _sessions.Remove(session);
+        }
+        session.Revoke();
+        return true;
+    }
+
+    // This is an owner-local control; it is never advertised as an agent tool.
+    public async Task SetPublicEnabledAsync(bool enabled)
+    {
+        await _accessChange.WaitAsync();
+        try
+        {
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_closed,this);
+                if(!enabled)_publicEnabled=false;
+            }
+            if(!enabled)
+            {
+                // Reject new authentication immediately, even if disk save fails.
+                try { await StopSharingAsync(); }
+                finally { _config.SaveSupervisorPublicAccess(_paths,false); }
+            }
+            else
+            {
+                _config.SaveSupervisorPublicAccess(_paths,true);
+                lock(_gate){ObjectDisposedException.ThrowIf(_closed,this);_publicEnabled=true;}
+            }
+        }
+        finally { _accessChange.Release(); }
+    }
+
+    private void RequirePublicEnabled()
+    {
+        if(!_publicEnabled || _sharing.IsCancellationRequested)
+            throw new InvalidOperationException("Public invitations are disabled or stopping. Enable public access in RAMCA first.");
     }
 
     public int ActiveSessionCount
@@ -60,6 +117,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closed, this);
+            RequirePublicEnabled();
             sharingToken = _sharing.Token;
         }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, sharingToken);
@@ -127,6 +185,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closed, this);
+            RequirePublicEnabled();
             _sessions.RemoveAll(s => !s.IsActive);
             if (_sessions.Count >= 16)
                 throw new InvalidOperationException("16 universal sessions are already active; press V to revoke them.");
@@ -143,7 +202,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             header.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ? header.Parameter :
             request.Headers["X-LocalIdeBridge-Key"].Count == 1 ? request.Headers["X-LocalIdeBridge-Key"].ToString() : null;
         if (key is not { Length: 68 }) return null;
-        lock (_gate) return _sessions.FirstOrDefault(s => s.Verify(key));
+        lock (_gate) return _publicEnabled ? _sessions.FirstOrDefault(s => s.Verify(key)) : null;
     }
 
     public async Task<string> StartLocalAsync(CancellationToken ct)
