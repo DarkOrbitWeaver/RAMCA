@@ -21,7 +21,7 @@ To update a separate existing portable installation, close its host and run:
 .\build.ps1 -OutputDirectory 'C:\path\to\RAMCA'
 ```
 
-Existing portable state is retained. Back up state before moving installations. The build does not migrate credentials, kill running hosts, or overwrite a running executable. It preserves replaced executables as versioned backups and removes only its own staging directory after successful installation.
+Existing portable state is retained. Back up state before moving installations. The build does not migrate credentials, kill running hosts, or overwrite a running executable. It checks the host lease before publishing, directs compiler intermediates into its own staging directory, uses backups only for rollback, and removes that staging directory and successful replacement backups. A normal build leaves only the current release binaries and marker; independent IDE builds and tests may still generate bin/obj directories.
 
 Use `-StageOnly` for CI or disposable test packages under `dist`. Do not run a normal host from a staging package inside its source checkout.
 

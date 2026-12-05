@@ -29,37 +29,45 @@ if (!$StageOnly -and $localState) {
     } finally { $sha.Dispose() }
     $state = Join-Path $localData ('RAMCA\instances\' + $hash)
 }
-$stage = Join-Path $root ('dist\release-' + [guid]::NewGuid().ToString('N'))
+$dist = Join-Path $root 'dist'
+$stage = Join-Path $dist ('release-' + [guid]::NewGuid().ToString('N'))
 $cli = Join-Path $stage 'cli'
 $desktop = Join-Path $stage 'desktop'
 $package = Join-Path $stage 'package'
-[void][IO.Directory]::CreateDirectory($package)
-
-function Publish([string]$Project,[string]$Destination) {
-    & dotnet publish (Join-Path $root $Project) -c Release -r $Runtime --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o $Destination
-    if ($LASTEXITCODE -ne 0) { throw "Publish failed: $Project" }
-}
-Publish 'src\LocalIdeBridge\LocalIdeBridge.csproj' $cli
-Publish 'src\Ramca.Desktop\Ramca.Desktop.csproj' $desktop
-foreach ($file in @((Join-Path $cli 'LocalIdeBridge.exe'),(Join-Path $desktop 'RAMCA.exe'))) {
-    if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Expected executable missing: $file" }
-    Copy-Item -LiteralPath $file -Destination $package
-}
-Get-ChildItem -LiteralPath $package -Filter '*.exe' | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
-if ($StageOnly) {
-    Write-Host "Staged package: $package"
-    return
-}
-[void][IO.Directory]::CreateDirectory($output)
+$artifacts = Join-Path $stage 'artifacts'
 $lock = $null
 $staged = @()
+$keepStage = $false
+
+function Publish([string]$Project,[string]$Destination) {
+    & dotnet publish (Join-Path $root $Project) -c Release -r $Runtime --self-contained true --artifacts-path $artifacts -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o $Destination
+    if ($LASTEXITCODE -ne 0) { throw "Publish failed: $Project" }
+}
+
 try {
-    $data = Join-Path $state 'data'
-    [void][IO.Directory]::CreateDirectory($data)
-    try {
-        $lock = [IO.File]::Open((Join-Path $data 'host.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
-    } catch {
-        throw "A RAMCA host may be running in $output. Close it before updating."
+    if (!$StageOnly) {
+        [void][IO.Directory]::CreateDirectory($output)
+        $data = Join-Path $state 'data'
+        [void][IO.Directory]::CreateDirectory($data)
+        try {
+            $lock = [IO.File]::Open((Join-Path $data 'host.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        } catch {
+            throw "A RAMCA host may be running in $output. Close it before updating."
+        }
+    }
+
+    [void][IO.Directory]::CreateDirectory($package)
+    Publish 'src\LocalIdeBridge\LocalIdeBridge.csproj' $cli
+    Publish 'src\Ramca.Desktop\Ramca.Desktop.csproj' $desktop
+    foreach ($file in @((Join-Path $cli 'LocalIdeBridge.exe'),(Join-Path $desktop 'RAMCA.exe'))) {
+        if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Expected executable missing: $file" }
+        Copy-Item -LiteralPath $file -Destination $package
+    }
+    Get-ChildItem -LiteralPath $package -Filter '*.exe' | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+    if ($StageOnly) {
+        $keepStage = $true
+        Write-Host "Staged package: $package"
+        return
     }
     if ($localState -and ![IO.File]::Exists($marker)) {
         [IO.File]::WriteAllText($marker,'RAMCA uses per-installation local application data.')
@@ -90,14 +98,29 @@ try {
         }
         throw
     }
+    # Both replacements succeeded. Backups were for transactional rollback only.
+    foreach ($item in $staged) {
+        if ($item.Backup -and [IO.File]::Exists($item.Backup)) {
+            [IO.File]::Delete($item.Backup)
+        }
+    }
     Write-Host "Installed both executables in $output."
     Write-Host "Shared runtime state: $state (existing state retained)."
     Write-Host 'Run RAMCA.exe (desktop) or LocalIdeBridge.exe (legacy CLI), not both at once.'
 } finally {
-    foreach ($item in $staged) {
-        if ([IO.File]::Exists($item.Temporary)) { [IO.File]::Delete($item.Temporary) }
+    try {
+        foreach ($item in $staged) {
+            if ([IO.File]::Exists($item.Temporary)) { [IO.File]::Delete($item.Temporary) }
+        }
+        # Keep only explicitly requested successful staging packages.
+        if (!$keepStage -and (Test-Path -LiteralPath $stage)) {
+            Remove-Item -LiteralPath $stage -Recurse -Force
+        }
+        if (!$keepStage -and (Test-Path -LiteralPath $dist) -and
+            @(Get-ChildItem -LiteralPath $dist -Force).Count -eq 0) {
+            [IO.Directory]::Delete($dist)
+        }
+    } finally {
+        if ($null -ne $lock) { $lock.Dispose() }
     }
-    if ($null -ne $lock) { $lock.Dispose() }
 }
-# Only remove this invocation's generated staging directory after success.
-Remove-Item -LiteralPath $stage -Recurse -Force
