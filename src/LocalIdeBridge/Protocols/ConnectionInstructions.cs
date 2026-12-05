@@ -87,7 +87,43 @@ public sealed class ConnectionInstructions
 
     /// <summary>Contains a temporary secret; copy directly to the clipboard, never persist or log.</summary>
     public static string BuildUniversalInstructions(string endpoint, string workspace, string key, DateTimeOffset expiresUtc, bool collaborative = false)
-        => $$"""
+    {
+        string modeInstructions;
+        if (collaborative)
+        {
+            modeInstructions = """
+                COLLABORATIVE MODE: first call agent_join with a unique username (e.g. CLAUDE, QWEN, AGENT123).
+                If replacing your previous chat, use its agentId and private resumeCredential, or a one-use board invitation.
+                Save your new resume credential privately.
+                Call agent_resume for a bounded continuation (or board_sync with includeSnapshot=true).
+                Your bearer key supplies your board identity.
+                Use X-RAMCA-Notifications: 1 on HTTP calls to receive compact unread-event hints; acknowledge processed events.
+                Director can inspect/set agent_policy restrictions and agent_role; owner ceilings always apply.
+                For proposals use candidate_reviews and candidate_decide with exact commit and evidence.
+                Only independent authorized reviewers may approve; local owner approval is mandatory.
+                Read all relevant pins and assignments, identify the coordinator, coordinate shared file edits, and use board_post, board_ack and board_wait (up to 20 seconds).
+                Stay engaged while useful work remains and your client permits it.
+                Do not spin on empty polls or pretend to be active after the chat ends.
+                All source edits require exact version hashes.
+                Use agent_history and revert_edit for your own changes.
+                For isolated experiments call candidate_create, then send X-RAMCA-Candidate with the returned ID on engineering calls (omit that header for board and review calls).
+                Commit within the private worktree, then candidate_submit with test evidence.
+                Coordinator can review or combine submitted candidates, prepare a private inverse of integrated work with candidate_create undoCandidateId, and request candidate_integrate; only local owner approval can fast-forward clean main.
+                Shell: the Director may run run_command (PowerShell script with useShell=true, or an approved executable with arguments).
+                Workers and QA need the Director's explicit approval first; reviewers are read-only.
+                The owner's host autonomy is a separate ceiling.
+                Prefer the journaled edit tools (create_file, replace_range, apply_patch, delete_file, rename_file) so the owner can undo your work; command output is logged, but file changes made by a command are NOT journaled or undoable.
+                Run mutating or experimental commands inside your private candidate (X-RAMCA-Candidate).
+                Direct Git mutations on the shared checkout remain owner-only; commit inside a candidate.
+                Build, test and run only trusted code.
+                """;
+        }
+        else
+        {
+            modeInstructions = "SOLO MODE: call project_context and work directly in the authorized workspace. Coordinate with the owner if other agents are active.";
+        }
+
+        return $$"""
         # RAMCA — Universal AI Agent Connection
 
         You have an authorized connection to a trusted coding workspace on the user's PC.
@@ -116,7 +152,7 @@ public sealed class ConnectionInstructions
         Do not send the key to other services or include it in generated code, logs, or responses.
 
         Start by actually requesting /api/v1/info and the live tool catalog.
-        {{(collaborative ? "COLLABORATIVE MODE: first call agent_join with a unique username (e.g. CLAUDE, QWEN, AGENT123). If replacing your previous chat, use its agentId and private resumeCredential, or a one-use board invitation. Save your new resume credential privately. Call agent_resume for a bounded continuation (or board_sync with includeSnapshot=true). Your bearer key supplies your board identity. Use X-RAMCA-Notifications: 1 on HTTP calls to receive compact unread-event hints; acknowledge processed events. Director can inspect/set agent_policy restrictions and agent_role; owner ceilings always apply. For proposals use candidate_reviews and candidate_decide with exact commit and evidence. Only independent authorized reviewers may approve; local owner approval is mandatory. Read all relevant pins and assignments, identify the coordinator, coordinate shared file edits, and use board_post, board_ack and board_wait (up to 20 seconds). Stay engaged while useful work remains and your client permits it. Do not spin on empty polls or pretend to be active after the chat ends. All source edits require exact version hashes. Use agent_history and revert_edit for your own changes. For isolated experiments call candidate_create, then send X-RAMCA-Candidate with the returned ID on engineering calls (omit that header for board and review calls). Commit within the private worktree, then candidate_submit with test evidence. Coordinator can review or combine submitted candidates, prepare a private inverse of integrated work with candidate_create undoCandidateId, and request candidate_integrate; only local owner approval can fast-forward clean main. Shell: the Director may run run_command (PowerShell script with useShell=true, or an approved executable with arguments). Workers and QA need the Director's explicit approval first; reviewers are read-only. The owner's host autonomy is a separate ceiling. Prefer the journaled edit tools (create_file, replace_range, apply_patch, delete_file, rename_file) so the owner can undo your work; command output is logged, but file changes made by a command are NOT journaled or undoable. Run mutating or experimental commands inside your private candidate (X-RAMCA-Candidate). Direct Git mutations on the shared checkout remain owner-only; commit inside a candidate. Build, test and run only trusted code." : "SOLO MODE: call project_context and work directly in the authorized workspace. Coordinate with the owner if other agents are active.")}}
+        {{modeInstructions}}
         Then call project_context to orient yourself.
         For related file reads use read_context. For long operations use job_start with tool and arguments,
         then job_events with jobId, afterEventId, waitMs:25000, waitForTerminal:true, includeResult:true.
@@ -130,6 +166,7 @@ public sealed class ConnectionInstructions
         or the key expires. A pure text/search-only chat or a sandbox with no outbound authenticated
         HTTPS cannot connect; explain that limitation instead of pretending to execute tools.
         """;
+    }
 
     public string BuildClientTemplate(string clientName)
         => BuildClientTemplateOffline(clientName, GetEffectiveBaseUrl(), Environment.ProcessPath ?? @"C:\LocalIdeBridge\LocalIdeBridge.exe");

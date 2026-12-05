@@ -1,5 +1,7 @@
 # LocalIdeBridge
 
+**Windows desktop and CLI:** see [Build RAMCA](docs/BUILD.md) for the unified release script and portable installation layout.
+
 > **Safety notice (2026-11-18):** RAMCA's current `main` contains source-only recovery fixes and a new multi-chat board. **They have not been rebuilt or verified on Windows, and this is not a validated release.** See [Audit Repair Tracker](docs/AUDIT_REPAIR_TRACKER_2026-11-17.md) and the engineering ledger before unattended use on valuable workspaces.
 
 

@@ -6,9 +6,9 @@ Native Windows Forms frontend for the existing portable RAMCA host. CLI, HTTP an
 
 From the repository root, with the .NET 10 SDK on Windows:
 
-    dotnet publish src/Ramca.Desktop/Ramca.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/ramca-desktop
+    .\build.ps1
 
-Run dist/ramca-desktop/RAMCA.exe. For a separate portable home, use --home PATH. Close the existing host before migrating or sharing its state. Back up the portable directory before upgrading. The desktop project is built explicitly rather than adding a Windows-only project to the cross-platform host solution.
+Both executables are installed in the sibling RAMCA-Release folder. Launch RAMCA.exe there for desktop use. See [Build RAMCA](BUILD.md) to update an existing portable installation or stage release artifacts. Never run the portable home inside a project it needs to trust. Close the existing host before migrating or sharing its state.
 
 ## First launch and daily use
 
@@ -16,47 +16,47 @@ On a fresh portable home, the native setup wizard asks for a project folder, wor
 
 ### Layout at a glance
 
-| Area | Purpose |
-|---|---|
-| Header | Context bar **Workspace › Room** (+ new room), live status pills (Online / Writes paused, Git branch, active public keys), **Search** (Ctrl+K command palette), Pause/Resume writes, and the primary **Invite ▾** (team invitation, solo invitation, all connection options). |
-| Sidebar | Grouped navigation — *Work*: Home, Chat, Tasks, Changes, Candidates · *Run*: Console, Activity · *Manage*: Team, Workspaces, Settings — with live badges (unread messages, blocked/open tasks, candidates to review, errors or running jobs, active agents) and a **People** list with presence dots. Collapses to icons (Ctrl+B). |
-| Approval banner | Appears only when an owner decision is pending, with a countdown, **Review & approve** (green) and **Decline** (red). After a declined/expired request it offers **Re-enable requests**. |
-| Status bar | Toned status message with icon, listener URL (click to copy the MCP endpoint) and counters. Toasts confirm important results such as copied invitations. |
+The window has four main areas:
+
+- Header: project selector and project management button, room selector, listener/write status, active public invitations, search, pause/resume, and Connect. Connect opens the direct and invitation options.
+- Sidebar: Overview, Chat, Tasks, Changes, Activity, Agents and Settings. Changes opens proposed changes; Activity opens Console; the header opens Projects. Existing keyboard shortcuts and search still reach all ten surfaces. People appear when registered agents exist; collapse to icons with Ctrl+B.
+- Approval banner: shown only while an owner decision is pending. It has a countdown, Review & approve (green), and Decline (red). After a declined or expired request it offers Re-enable requests.
+- Status bar: a status message with icon, the listener URL (click to copy the MCP endpoint), and counters. Toasts confirm things like copied invitations.
 
 ### Pages
 
-- **Home** — mission control. KPI tiles (agents active, tasks, changes in 24 h, running jobs, errors, candidates to review), a *needs your attention* list (paused writes, reviews waiting, blocked tasks, failed jobs, first-agent onboarding), one **unified live feed** of messages, edits (+/− lines), commands, jobs, tasks, candidates, checkpoints and errors with filter chips (All · Messages · Edits · Commands · Tasks · Errors), collapsible real-time **agent cards** (presence, role, current task, edits, jobs, errors, recent work, Message / Permissions / Resume), and a quick composer. Double-click (or click ›) any feed item to open it where it lives.
-- **Chat** — conversation list (Everyone + one private thread per agent) with presence and unread badges; consistent per-agent name colours, kind tags (decision, blocker, review request, status, steering), day separators, grouped messages, delivery/acknowledgement receipts, draft per conversation, independent split view.
-- **Tasks** — board with Open / In progress / Blocked / Done lanes and task cards (owner avatar, lease, revision). The detail panel offers Assign…, Complete… (green), Block… (red) and More (Reopen, Edit). The task dialog opens on the chosen action and shows only the fields it needs.
-- **Changes** — journal filter (All / Live / Reverted) and search, file-operation icons, coloured +/− counts, unified or split diff with hunk navigation, and hash-verified undo with an exact preview.
-- **Candidates** — state pills, exact submitted diff, Integrate… (owner approval), Ask Director, Review gate…, and archive under More.
-- **Console** — owner shell for the selected workspace. Commands run through the same supervised `run_command` tool agents use (executable allow-list, host autonomy, timeouts, Job-Object cleanup, logs). Presets, history (↑/↓), Stop (Esc), Clear (Ctrl+L) and Full log.
-- **Activity** — **All** (one unified timeline), Jobs, Calls, Errors, Sessions and Git tabs with count badges, formatted details, log paging and job cancellation. New local session and steering note live under More.
-- **Team** — avatars, role pills, presence, permissions summary; Message, Permissions, Resume, and More (Change role…, Make Director, Revoke access…).
-- **Workspaces** — trusted folders with state pills (Available, Default, Missing, Removal pending); Open, Git status, Rename, Set default, and More (re-enable requests, remove trust). Remove trust schedules removal on the next desktop launch, after shutdown; it never deletes project data or history.
-- **Settings** — cards for Connection, Host autonomy (allowed/blocked pills), Appearance (preset buttons, applied on next launch), Listener & resources (staged for next launch) and Diagnostics & tools.
+- Overview (Home): attention and activity first. Empty team panels and composer are hidden. When there is active work, KPI tiles show active agents, tasks, changes in the last 24 hours, running jobs, errors, and candidates to review. A needs-your-attention list covers paused writes, waiting reviews, blocked tasks, failed jobs, and first-agent onboarding. One live feed shows messages, edits (+/- lines), commands, jobs, tasks, candidates, checkpoints, and errors, with filter chips (All, Messages, Edits, Commands, Tasks, Errors). Agent cards show presence, role, current task, edits, jobs, errors, and recent work, with Message, Permissions, and Resume actions. A quick composer sits at the bottom. Double-click a feed item (or click the arrow) to open it where it lives.
+- Chat: conversation list (Everyone plus one private thread per agent) with presence and unread badges. Messages use per-agent name colours, kind tags (decision, blocker, review request, status, steering), day separators, grouping, delivery and acknowledgement receipts, a draft per conversation, and an independent split view.
+- Tasks: board with Open, In progress, Blocked, and Done lanes. Cards show owner avatar, lease, and revision. The detail panel offers Assign, Complete (green), Block (red), and More (Reopen, Edit). The task dialog opens on the chosen action and shows only the fields it needs.
+- Changes: journal filter (All, Live, Reverted) and search, file-operation icons, coloured +/- counts, unified or split diff with hunk navigation, and hash-verified undo with an exact preview.
+- Proposed changes (under Changes): state pills, the exact submitted diff, Integrate (owner approval), Ask Director, Review gate, and archive under More.
+- Console: owner shell for the selected workspace. Commands go through the same supervised `run_command` tool agents use (executable allow-list, host autonomy, timeouts, Job-Object cleanup, logs). It has presets, history (up and down arrows), Stop (Esc), Clear (Ctrl+L), and Full log.
+- Activity: All (one timeline), Jobs, Calls, Errors, Sessions, and Git tabs with count badges, formatted details, log paging, and job cancellation. New local session and steering note are under More.
+- Agents: avatars, role pills, presence, and a permissions summary. Actions are Message, Permissions, Resume, and More (Change role, Make Director, Revoke access).
+- Projects: trusted folders with state pills (Available, Default, Missing, Removal pending). Actions are Open, Git status, Rename, Set default, and More (re-enable requests, remove trust). Remove trust schedules removal on the next desktop launch, after shutdown; it never deletes project data or history.
+- Settings: cards for Connection, Host autonomy (allowed and blocked pills), Appearance (preset buttons, applied on next launch), Listener and resources (staged for next launch), and Diagnostics and tools.
 
 ### Shell commands for team agents
 
-Team (collaborative) invitations: the Director can use `run_command` by default, subject to the owner's host autonomy (*Allow commands*, *Allow shell scripts*). Workers and QA are denied until the Director approves the shell capability for that agent with `agent_policy` (`allowShell: true`); the owner can always block shell but cannot grant it. Reviewers remain read-only. Direct Git mutations on the shared checkout remain owner-only; agents commit inside private candidates. `create_directory` is not available to collaborative agents because it is not journaled; `create_file` creates any missing parent folders. Command side effects are logged but not journaled, so agents are instructed to use the journaled edit tools (`create_file`, `replace_range`, `apply_patch`, `delete_file`, `rename_file`) and to run mutating or experimental commands inside their candidate.
+For team (collaborative) invitations, the Director can use `run_command` by default, subject to the owner's host autonomy (Allow commands, Allow shell scripts). Workers and QA are denied until the Director approves the shell capability for that agent with `agent_policy` (`allowShell: true`). The owner can always block shell but cannot grant it. Reviewers remain read-only. Direct Git mutations on the shared checkout remain owner-only; agents commit inside private candidates.
+
+`create_directory` is not available to collaborative agents because it is not journaled. `create_file` creates any missing parent folders. Command side effects are logged but not journaled, so agents are told to use the journaled edit tools (`create_file`, `replace_range`, `apply_patch`, `delete_file`, `rename_file`) and to run mutating or experimental commands inside their candidate.
 
 ### Keyboard shortcuts
 
-| Keys | Action |
-|---|---|
-| Ctrl+K | Command palette (pages, actions, agents, workspaces) |
-| Ctrl+1 … Ctrl+9, Ctrl+, | Home, Chat, Tasks, Changes, Candidates, Console, Activity, Team, Workspaces, Settings |
-| Ctrl+I / Ctrl+Shift+I (or Ctrl+Alt+I) | Copy a team / solo invitation |
-| Ctrl+Shift+K | All connection options |
-| Ctrl+N · Ctrl+` · Ctrl+Shift+P · Ctrl+B | New task · Console · Pause/resume writes · Toggle sidebar |
-| Ctrl+R / F5 · F1 | Refresh · Shortcut list |
+- Ctrl+K: command palette (pages, actions, agents, workspaces).
+- Ctrl+1 to Ctrl+9 and Ctrl+,: Home, Chat, Tasks, Changes, Candidates, Console, Activity, Team, Workspaces, Settings.
+- Ctrl+I or Ctrl+Shift+I (or Ctrl+Alt+I): copy a team or solo invitation.
+- Ctrl+Shift+K: all connection options.
+- Ctrl+N, Ctrl+`, Ctrl+Shift+P, Ctrl+B: new task, console, pause/resume writes, toggle sidebar.
+- Ctrl+R or F5: refresh. F1: shortcut list.
 
 ### Interaction conventions
 
-- One primary (blue) action per view; green = approve/complete/integrate; red = destructive; amber = high impact.
-- Every control has a tooltip. Unavailable actions are never dead: hovering or clicking explains why (tooltip, balloon and status bar).
+- Each view has one primary (blue) action. Green means approve, complete, or integrate. Red means destructive. Amber means high impact.
+- Every control has a tooltip. Unavailable actions are never dead: hovering or clicking explains why in a tooltip, balloon, and the status bar.
 - Destructive confirmations show a warning icon and never accept on Enter.
-- New session and Steering note operate on the local default session, not a named agent's identity. Read output opens job logs and recent direct-call execution logs; direct-call locators are bounded in memory and are not restored on restart.
+- New session and Steering note operate on the local default session, not a named agent's identity. Read output opens job logs and recent direct-call execution logs. Direct-call locators are bounded in memory and are not restored on restart.
 - Port, job/read limits, timeouts, log and request limits are staged in a separate next-launch record and applied under the exclusive portable lease. Changes never restart an active host. If startup fails, the desktop offers a recovery settings dialog.
 
 ## Implemented surfaces

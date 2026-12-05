@@ -97,13 +97,15 @@ internal static class DesktopSmoke
                 form.SmokeApprove(true);
                 Require((await secondRequest).Success,"UI approval resolves exact request");
                 passed.Add("Desktop composer, private history and approve/decline handlers verified.");
-                foreach(var page in new[]{"Home","Workspaces","Chat","Team","Tasks","Changes","Candidates","Console","Activity","Settings"})
+                string[] pages = ["Home", "Workspaces", "Chat", "Team", "Tasks", "Changes", "Candidates", "Console", "Activity", "Settings"];
+                foreach (var page in pages)
                 {
-                    form.SmokeNavigate(page);await Task.Delay(100);
-                    using var bitmap=new Bitmap(form.ClientSize.Width,form.ClientSize.Height);
-                    form.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));
-                    bitmap.Save(Path.Combine(root,page+".png"),System.Drawing.Imaging.ImageFormat.Png);
-                    passed.Add("Rendered "+page+" from live fixture state.");
+                    form.SmokeNavigate(page);
+                    await Task.Delay(100);
+                    using var bitmap = new Bitmap(form.ClientSize.Width, form.ClientSize.Height);
+                    form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                    bitmap.Save(Path.Combine(root, page + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+                    passed.Add("Rendered " + page + " from live fixture state.");
                 }
                 await form.SmokeInspectAndUndo(edit["editId"]!.GetValue<string>());
                 Require(File.ReadAllText(Path.Combine(ws,"sample.txt"))=="Original\n","Owner undo restored verified snapshot");

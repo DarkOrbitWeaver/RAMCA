@@ -71,14 +71,15 @@ public static class DiscoveryTools
             Name: "tool_performance", Category: "discovery",
             Description: "Bounded current-host tool timing metrics: handler and durable audit latency, counts and approximate p95 buckets.",
             IsReadOnly: true, IsIdempotent: true, SideEffects: "None.",
-            Parameters: [new("tool", "string", "Optional exact tool name; omit for all registered tools.")],
+            Parameters: [new("tool", "string", "Optional exact tool name."),
+                new("includeUnused", "boolean", "Include tools with zero calls; omitted by default.", Default: false)],
             Handler: (args, _, _) =>
             {
                 var name = args.OptionalString("tool");
                 if (name is not null && registry.Find(name) is null)
                     return Task.FromResult(ToolResult.Fail("unknown_tool", $"Unknown tool '{name}'."));
                 return Task.FromResult(ToolResult.Ok("Current-host tool timings (excludes network and model latency).",
-                    new { timings = registry.GetTimings(name), totalInvocations = registry.TotalInvocations }));
+                    new { timings = registry.GetTimings(name, args.OptionalBool("includeUnused", false)), totalInvocations = registry.TotalInvocations }));
             });
 
         yield return new ToolDefinition(

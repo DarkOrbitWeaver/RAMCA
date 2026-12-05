@@ -54,6 +54,8 @@ public sealed class ToolRegistry
             }
         }
 
+        public bool HasCalls => Interlocked.Read(ref _count) != 0;
+
         public object Snapshot(string name)
         {
             lock (_sync)
@@ -78,8 +80,8 @@ public sealed class ToolRegistry
         }
     }
 
-    public IReadOnlyList<object> GetTimings(string? toolName = null) =>
-        _timings.Where(kv => toolName is null || kv.Key.Equals(toolName, StringComparison.OrdinalIgnoreCase))
+    public IReadOnlyList<object> GetTimings(string? toolName = null, bool includeUnused = true) =>
+        _timings.Where(kv => toolName is null ? includeUnused || kv.Value.HasCalls : kv.Key.Equals(toolName, StringComparison.OrdinalIgnoreCase))
             .Select(kv => kv.Value.Snapshot(kv.Key)).ToArray();
 
     public bool IsPaused

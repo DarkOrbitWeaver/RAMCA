@@ -152,7 +152,7 @@ public sealed class SearchAndIntelTools
         yield return new ToolDefinition(
             Name: "project_discover",
             Category: "code_intel",
-            Description: "Discovers .NET solutions (.sln/.slnx), MSBuild projects (.csproj/.fsproj/.vbproj), Directory.Build.props, and package manifests in the workspace.",
+            Description: "Discovers project and build manifests, engine markers, and reusable RAMCA recipes across languages.",
             IsReadOnly: true,
             IsIdempotent: true,
             SideEffects: "None.",
@@ -163,35 +163,56 @@ public sealed class SearchAndIntelTools
                 var solutions = new List<string>();
                 var projects = new List<object>();
                 var manifests = new List<string>();
+                var recipes = new List<string>();
+                var kinds = new HashSet<string>(StringComparer.Ordinal);
+                var manifestNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "package.json", "Directory.Build.props", "Directory.Packages.props", "global.json", "nuget.config",
+                    "pyproject.toml", "requirements.txt", "Pipfile", "Cargo.toml", "go.mod", "CMakeLists.txt",
+                    "Makefile", "build.gradle", "build.gradle.kts", "pom.xml", "project.godot", "AGENTS.md"
+                };
 
                 foreach (var file in WorkspaceTools.EnumerateWorkspaceFiles(ws, _guard, includeIgnored: false, ct))
                 {
                     var ext = Path.GetExtension(file).ToLowerInvariant();
                     var name = Path.GetFileName(file);
                     var rel = _guard.GetRelativePathUnix(ws, file);
+                    if (rel.StartsWith(".ramca/recipes/", StringComparison.Ordinal) && ext == ".json" &&
+                        !rel[15..].Contains('/'))
+                    {
+                        if (recipes.Count < 64) recipes.Add(Path.GetFileNameWithoutExtension(file));
+                        continue;
+                    }
+                    if (rel.EndsWith("ProjectSettings/ProjectVersion.txt", StringComparison.OrdinalIgnoreCase)) kinds.Add("Unity");
+                    if (ext == ".uproject") kinds.Add("Unreal");
+                    if (name.Equals("project.godot", StringComparison.OrdinalIgnoreCase)) kinds.Add("Godot");
+                    if (name.Equals("package.json", StringComparison.OrdinalIgnoreCase)) kinds.Add("JavaScript/TypeScript");
+                    if (name.Equals("pyproject.toml", StringComparison.OrdinalIgnoreCase) || name.Equals("requirements.txt", StringComparison.OrdinalIgnoreCase)) kinds.Add("Python");
+                    if (name.Equals("Cargo.toml", StringComparison.OrdinalIgnoreCase)) kinds.Add("Rust");
+                    if (name.Equals("go.mod", StringComparison.OrdinalIgnoreCase)) kinds.Add("Go");
+                    if (name.Equals("CMakeLists.txt", StringComparison.OrdinalIgnoreCase)) kinds.Add("C/C++");
 
                     if (ext is ".sln" or ".slnx")
                     {
-                        solutions.Add(rel);
+                        kinds.Add(".NET");
+                        if (solutions.Count < 256) solutions.Add(rel);
                     }
                     else if (ext is ".csproj" or ".fsproj" or ".vbproj")
                     {
-                        var info = ParseMsBuildProjectSummary(file, rel);
-                        projects.Add(info);
+                        kinds.Add(".NET");
+                        if (projects.Count < 256) projects.Add(ParseMsBuildProjectSummary(file, rel));
                     }
-                    else if (name.Equals("package.json", StringComparison.OrdinalIgnoreCase) ||
-                             name.Equals("Directory.Build.props", StringComparison.OrdinalIgnoreCase) ||
-                             name.Equals("Directory.Packages.props", StringComparison.OrdinalIgnoreCase) ||
-                             name.Equals("global.json", StringComparison.OrdinalIgnoreCase) ||
-                             name.Equals("nuget.config", StringComparison.OrdinalIgnoreCase))
+                    else if (manifestNames.Contains(name) || ext is ".uproject" or ".uplugin" ||
+                             rel.EndsWith("ProjectSettings/ProjectVersion.txt", StringComparison.OrdinalIgnoreCase) ||
+                             rel.EndsWith("Packages/manifest.json", StringComparison.OrdinalIgnoreCase))
                     {
-                        manifests.Add(rel);
+                        if (manifests.Count < 256) manifests.Add(rel);
                     }
                 }
 
                 return Task.FromResult(ToolResult.Ok(
                     $"Discovered {solutions.Count} solution(s) and {projects.Count} project(s).",
-                    new { solutions, projects, manifests }));
+                    new { solutions, projects, manifests, kinds = kinds.Order().ToArray(), recipes = recipes.Order().ToArray() }));
             });
 
         yield return new ToolDefinition(

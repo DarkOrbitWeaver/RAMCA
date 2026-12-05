@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -45,8 +44,7 @@ public static class ChatGptTunnelSetup
     {
         if (args.Contains("--disable", StringComparer.OrdinalIgnoreCase))
         {
-            foreach (var file in new[] { SettingsFile(paths), KeyFile(paths), ProfileFile(paths) })
-                if (File.Exists(file)) File.Delete(file);
+            Disable(paths);
             Console.WriteLine("ChatGPT auto-tunnel disabled. Restart RAMCA or press Q to stop the existing tunnel.");
             return 0;
         }
@@ -115,31 +113,26 @@ public static class ChatGptTunnelSetup
         paths.EnsureDirectories();
         if(FindBinary(paths) is null)await InstallOfficialClientAsync(paths,ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        // Restrict the staged key before publishing it. Preserve the previous
-        // configuration on a failed save, without logging either credential.
-        var staged=KeyFile(paths)+"."+Guid.NewGuid().ToString("N")+".tmp";
-        var oldSettings=File.Exists(SettingsFile(paths))?File.ReadAllText(SettingsFile(paths)):null;
+        var oldSettings = File.Exists(SettingsFile(paths)) ? File.ReadAllText(SettingsFile(paths)) : null;
+        PortablePaths.AtomicWriteAllText(SettingsFile(paths),
+            JsonSerializer.Serialize(new Settings(tunnelId)) + Environment.NewLine);
         try
         {
-            using(File.Create(staged)){}
-            RestrictToCurrentWindowsUser(staged);
-            File.WriteAllText(staged,key+Environment.NewLine);
-            PortablePaths.AtomicWriteAllText(SettingsFile(paths),JsonSerializer.Serialize(new Settings(tunnelId))+Environment.NewLine);
-            try{File.Move(staged,KeyFile(paths),overwrite:true);}
-            catch
-            {
-                if(oldSettings is null)File.Delete(SettingsFile(paths));
-                else PortablePaths.AtomicWriteAllText(SettingsFile(paths),oldSettings);
-                throw;
-            }
+            CredentialStore.WritePrivateFile(KeyFile(paths), key + Environment.NewLine);
         }
-        finally{if(File.Exists(staged))File.Delete(staged);}
+        catch
+        {
+            if (oldSettings is null) File.Delete(SettingsFile(paths));
+            else PortablePaths.AtomicWriteAllText(SettingsFile(paths), oldSettings);
+            throw;
+        }
     }
 
     public static void Disable(PortablePaths paths)
     {
-        foreach(var file in new[]{SettingsFile(paths),KeyFile(paths),ProfileFile(paths)})
-            if(File.Exists(file))File.Delete(file);
+        CredentialStore.DeletePrivateFile(KeyFile(paths));
+        File.Delete(SettingsFile(paths));
+        File.Delete(ProfileFile(paths));
     }
 
     /// <summary>
@@ -258,19 +251,4 @@ public static class ChatGptTunnelSetup
         return ProfileFile(paths);
     }
 
-    private static void RestrictToCurrentWindowsUser(string path)
-    {
-        // Match RAMCA's existing portable secret.key ACL policy. Do not announce success if ACL tightening fails.
-        using var proc = Process.Start(new ProcessStartInfo
-        {
-            FileName = "icacls",
-            ArgumentList = { path, "/inheritance:r", "/grant:r", $"{Environment.UserDomainName}\\{Environment.UserName}:(R,W)" },
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        });
-        if (proc is null || !proc.WaitForExit(5000) || proc.ExitCode != 0)
-            throw new InvalidOperationException("Could not restrict the API key file permissions. Disable connection and check folder ACLs.");
-    }
 }

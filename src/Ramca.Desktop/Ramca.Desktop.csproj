@@ -6,11 +6,16 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>RAMCA</AssemblyName>
+    <ApplicationIcon>Assets/RAMCA-app.ico</ApplicationIcon>
     <RootNamespace>Ramca.Desktop</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <InvariantGlobalization>true</InvariantGlobalization>
     <ServerGarbageCollection>false</ServerGarbageCollection>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../LocalIdeBridge/LocalIdeBridge.csproj" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LocalIdeBridge/LocalIdeBridge.csproj" />
+    <EmbeddedResource Include="Assets/RAMCA-app.ico" LogicalName="Ramca.AppIcon" />
+    <EmbeddedResource Include="Assets/RAMCA-window.ico" LogicalName="Ramca.WindowIcon" />
+  </ItemGroup>
 </Project>

@@ -3,20 +3,48 @@ using LocalIdeBridge.Core;
 using Microsoft.Data.Sqlite;
 namespace LocalIdeBridge.Storage;
 
-public sealed record AgentPolicy(string AgentId,long Revision,string[] OwnerDenied,string[] DirectorDenied,bool ShellGranted)
+public sealed record AgentPolicy(
+    string AgentId,
+    long Revision,
+    string[] OwnerDenied,
+    string[] DirectorDenied,
+    bool ShellGranted)
 {
-    public string[] Denied=>OwnerDenied.Concat(DirectorDenied).Distinct(StringComparer.Ordinal).Order().ToArray();
+    public string[] Denied => OwnerDenied
+        .Concat(DirectorDenied)
+        .Distinct(StringComparer.Ordinal)
+        .Order()
+        .ToArray();
 }
 public sealed partial class AgentBoardStore
 {
-    public static IReadOnlyList<string> CapabilityGroups {get;}=Array.AsReadOnly(new[]{"source_read","source_edit","git_read","git_commit","build_test","shell","candidate","integration","task_admin","pin_admin","invite","unassigned_edits","review_approve","role_admin","delete_rename"});
-    private static AgentPolicy ReadPolicy(SqliteConnection conn,SqliteTransaction? tx,string id)
+    public static IReadOnlyList<string> CapabilityGroups { get; } = Array.AsReadOnly(new[]
     {
-        using var cmd=Cmd(conn,tx,"SELECT revision,owner_denied,director_denied,shell_granted FROM board_policies WHERE agent_id=$id;",("$id",id));
-        using var r=cmd.ExecuteReader();
-        return r.Read()?new(id,r.GetInt64(0),r.GetString(1).Split(',',StringSplitOptions.RemoveEmptyEntries),r.GetString(2).Split(',',StringSplitOptions.RemoveEmptyEntries),r.GetInt64(3)!=0):new(id,0,[],[],false);
+        "source_read", "source_edit", "git_read", "git_commit", "build_test", "shell",
+        "candidate", "integration", "task_admin", "pin_admin", "invite",
+        "unassigned_edits", "review_approve", "role_admin", "delete_rename"
+    });
+
+    private static AgentPolicy ReadPolicy(SqliteConnection conn, SqliteTransaction? tx, string id)
+    {
+        using var cmd = Cmd(conn, tx,
+            "SELECT revision,owner_denied,director_denied,shell_granted FROM board_policies WHERE agent_id=$id;",
+            ("$id", id));
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read())
+            return new AgentPolicy(id, 0, [], [], false);
+
+        var ownerDenied = reader.GetString(1).Split(',', StringSplitOptions.RemoveEmptyEntries);
+        var directorDenied = reader.GetString(2).Split(',', StringSplitOptions.RemoveEmptyEntries);
+        var shellGranted = reader.GetInt64(3) != 0;
+        return new AgentPolicy(id, reader.GetInt64(0), ownerDenied, directorDenied, shellGranted);
     }
-    public AgentPolicy GetPolicy(string id){using var conn=Open();return ReadPolicy(conn,null,id);}
+
+    public AgentPolicy GetPolicy(string id)
+    {
+        using var conn = Open();
+        return ReadPolicy(conn, null, id);
+    }
     public (BoardAgent Agent,AgentPolicy Policy) AuthenticateWithPolicy(BoardRoom room,string id,string credential)
     {
         using var conn=Open();
@@ -65,22 +93,39 @@ public sealed partial class AgentBoardStore
 
     public static string? Capability(ToolDefinition tool,System.Text.Json.Nodes.JsonObject args)
     {
-        if(tool.Name=="board_task" && !string.Equals(args.OptionalString("action"),"list",StringComparison.OrdinalIgnoreCase))return "task_admin";
-        if(tool.Name=="board_pin" && !string.Equals(args.OptionalString("action"),"list",StringComparison.OrdinalIgnoreCase))return "pin_admin";
-        if(tool.Name=="board_invite")return "invite";
+        if (tool.Name == "board_task" && !string.Equals(args.OptionalString("action"), "list", StringComparison.OrdinalIgnoreCase))
+            return "task_admin";
+        if (tool.Name == "board_pin" && !string.Equals(args.OptionalString("action"), "list", StringComparison.OrdinalIgnoreCase))
+            return "pin_admin";
+        if (tool.Name == "board_invite")
+            return "invite";
         // Shell commands are their own owner/Director-controllable group, separate from build/test.
-        if(tool.Name=="run_command")return "shell";
-        if(tool.Name=="candidate_decide")return "review_approve";
-        if(tool.Name=="agent_role")return "role_admin";
-        if(tool.Name=="candidate_integrate"||tool.Name=="candidate_reconcile")return "integration";
-        if(tool.Name.StartsWith("candidate_",StringComparison.Ordinal))return "candidate";
-        return tool.Category switch {
-            "editing"=>tool.IsReadOnly?"source_read":"source_edit",
-            "code_intel"=>tool.Name=="compiler_diagnostics" && !string.Equals(args.OptionalString("mode"),"roslyn",StringComparison.OrdinalIgnoreCase)?"build_test":"source_read",
-            "git"=>tool.IsReadOnly?"git_read":"git_commit",
-            "build" or "test" or "execution"=>"build_test",
-            _=>tool.Name=="project_context"?"source_read":null
-        };
+        if (tool.Name == "run_command")
+            return "shell";
+        if (tool.Name == "candidate_decide")
+            return "review_approve";
+        if (tool.Name == "agent_role")
+            return "role_admin";
+        if (tool.Name == "candidate_integrate" || tool.Name == "candidate_reconcile")
+            return "integration";
+        if (tool.Name.StartsWith("candidate_", StringComparison.Ordinal))
+            return "candidate";
+
+        switch (tool.Category)
+        {
+            case "editing":
+                return tool.IsReadOnly ? "source_read" : "source_edit";
+            case "code_intel":
+                return tool.Name == "compiler_diagnostics" && !string.Equals(args.OptionalString("mode"), "roslyn", StringComparison.OrdinalIgnoreCase)
+                    ? "build_test"
+                    : "source_read";
+            case "git":
+                return tool.IsReadOnly ? "git_read" : "git_commit";
+            case "build" or "test" or "execution":
+                return "build_test";
+            default:
+                return tool.Name == "project_context" ? "source_read" : null;
+        }
     }
     // Owner and Director restrictions are independent ceilings. Neither role
     // can expand the host's existing execution allowlist. Shell is denied for
@@ -88,33 +133,63 @@ public sealed partial class AgentBoardStore
     public AgentPolicy SetPolicy(BoardRoom room,string target,long expectedRevision,IEnumerable<string> denied,
         string? directorId=null,string? credential=null,bool? allowShell=null)
     {
-        var groups=denied.Distinct(StringComparer.Ordinal).Order().ToArray();
-        if(groups.Any(g=>!CapabilityGroups.Contains(g)))throw new ArgumentException("Unknown capability group.");
-        lock(_writes)
+        var groups = denied.Distinct(StringComparer.Ordinal).Order().ToArray();
+        if (groups.Any(g => !CapabilityGroups.Contains(g)))
+            throw new ArgumentException("Unknown capability group.");
+
+        lock (_writes)
         {
-            using var conn=Open();using var tx=conn.BeginTransaction();
-            if(directorId is not null)
+            using var conn = Open();
+            using var tx = conn.BeginTransaction();
+
+            if (directorId is not null)
             {
-                var actor=ValidateAgent(conn,tx,room.Id,directorId,credential??"");
-                if(actor.Role!="coordinator"||target==actor.Id)throw new UnauthorizedAccessException("Director may restrict other agents only.");
+                var actor = ValidateAgent(conn, tx, room.Id, directorId, credential ?? "");
+                if (actor.Role != "coordinator" || target == actor.Id)
+                    throw new UnauthorizedAccessException("Director may restrict other agents only.");
             }
-            using(var exists=Cmd(conn,tx,"SELECT COUNT(*) FROM board_agents WHERE room_id=$room AND id=$id;",("$room",room.Id),("$id",target)))
-                if(Convert.ToInt64(exists.ExecuteScalar())!=1)throw new KeyNotFoundException("Agent not in room.");
-            var old=ReadPolicy(conn,tx,target);
-            if(old.Revision!=expectedRevision)throw new InvalidOperationException("Policy changed. Read current revision before retrying.");
+
+            using (var exists = Cmd(conn, tx,
+                "SELECT COUNT(*) FROM board_agents WHERE room_id=$room AND id=$id;",
+                ("$room", room.Id), ("$id", target)))
+            {
+                if (Convert.ToInt64(exists.ExecuteScalar()) != 1)
+                    throw new KeyNotFoundException("Agent not in room.");
+            }
+
+            var old = ReadPolicy(conn, tx, target);
+            if (old.Revision != expectedRevision)
+                throw new InvalidOperationException("Policy changed. Read current revision before retrying.");
+
             // Only the Director layer can change shell approval. The owner layer
             // always keeps whatever the Director last decided.
-            var shellGranted=directorId is null?old.ShellGranted:allowShell??old.ShellGranted;
-            var next=directorId is null
-                ?old with{Revision=old.Revision+1,OwnerDenied=groups}
-                :old with{Revision=old.Revision+1,DirectorDenied=groups,ShellGranted=shellGranted};
-            using(var save=Cmd(conn,tx,"""
+            var shellGranted = directorId is null ? old.ShellGranted : allowShell ?? old.ShellGranted;
+            var next = directorId is null
+                ? old with { Revision = old.Revision + 1, OwnerDenied = groups }
+                : old with { Revision = old.Revision + 1, DirectorDenied = groups, ShellGranted = shellGranted };
+
+            using (var save = Cmd(conn, tx, """
                 INSERT INTO board_policies(agent_id,revision,owner_denied,director_denied,shell_granted) VALUES($id,$rev,$owner,$director,$grant)
                 ON CONFLICT(agent_id) DO UPDATE SET revision=excluded.revision,owner_denied=excluded.owner_denied,director_denied=excluded.director_denied,shell_granted=excluded.shell_granted;
-                """,("$id",target),("$rev",next.Revision),("$owner",string.Join(',',next.OwnerDenied)),("$director",string.Join(',',next.DirectorDenied)),("$grant",next.ShellGranted?1:0)))save.ExecuteNonQuery();
-            using(var ev=Cmd(conn,tx,"INSERT INTO board_events(room_id,author_id,target_id,kind,body,created_at) VALUES($room,$author,$target,'decision',$body,$now);",
-                ("$room",room.Id),("$author",directorId??"owner"),("$target",target),("$body","Policy revision "+next.Revision+". Effective restrictions: "+string.Join(", ",next.Denied)+". Shell approved: "+(next.ShellGranted?"yes":"no")),("$now",Utc())))ev.ExecuteNonQuery();
-            tx.Commit();Signal(room.Id);return next;
+                """, ("$id", target), ("$rev", next.Revision), ("$owner", string.Join(',', next.OwnerDenied)), ("$director", string.Join(',', next.DirectorDenied)), ("$grant", next.ShellGranted ? 1 : 0)))
+            {
+                save.ExecuteNonQuery();
+            }
+
+            var eventBody = "Policy revision " + next.Revision +
+                ". Effective restrictions: " + string.Join(", ", next.Denied) +
+                ". Shell approved: " + (next.ShellGranted ? "yes" : "no");
+            using (var ev = Cmd(conn, tx,
+                "INSERT INTO board_events(room_id,author_id,target_id,kind,body,created_at) VALUES($room,$author,$target,'decision',$body,$now);",
+                ("$room", room.Id), ("$author", directorId ?? "owner"), ("$target", target),
+                ("$body", eventBody), ("$now", Utc())))
+            {
+                ev.ExecuteNonQuery();
+            }
+
+            tx.Commit();
+            Signal(room.Id);
+            return next;
         }
     }
     // Local owner only: revoke credentials and outstanding resume invitations

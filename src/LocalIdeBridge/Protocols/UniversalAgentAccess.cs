@@ -35,17 +35,30 @@ public sealed class UniversalAgentAccess
     }
     internal ToolResult Policy(string? target,long revision,string[]? denied,bool? allowShell=null)
     {
-        var a=Volatile.Read(ref _attachment)??throw new UnauthorizedAccessException("Join first.");
-        var actor=a.Store.Authenticate(a.Room,a.Agent.Id,a.Credential);
-        target??=actor.Id;
-        if(target!=actor.Id&&actor.Role!="coordinator")throw new UnauthorizedAccessException("Director required to inspect another identity.");
-        if(!a.Store.ListAgents(a.Room,100).Any(m=>m.Id==target))throw new KeyNotFoundException("Agent not found.");
+        var attachment = Volatile.Read(ref _attachment) ?? throw new UnauthorizedAccessException("Join first.");
+        var actor = attachment.Store.Authenticate(attachment.Room, attachment.Agent.Id, attachment.Credential);
+        target ??= actor.Id;
+
+        if (target != actor.Id && actor.Role != "coordinator")
+            throw new UnauthorizedAccessException("Director required to inspect another identity.");
+        if (!attachment.Store.ListAgents(attachment.Room, 100).Any(m => m.Id == target))
+            throw new KeyNotFoundException("Agent not found.");
+
         // A Director may change shell approval without resending the deny list;
         // in that case keep the existing Director layer instead of clearing it.
-        var policy=denied is null&&allowShell is null
-            ?a.Store.GetPolicy(target)
-            :a.Store.SetPolicy(a.Room,target,revision,denied??a.Store.GetPolicy(target).DirectorDenied,actor.Id,a.Credential,allowShell);
-        return ToolResult.Ok("Effective restrictions and Director shell approval (host ceilings also apply).",new{policy,groups=AgentBoardStore.CapabilityGroups});
+        AgentPolicy policy;
+        if (denied is null && allowShell is null)
+        {
+            policy = attachment.Store.GetPolicy(target);
+        }
+        else
+        {
+            var directorDenied = denied ?? attachment.Store.GetPolicy(target).DirectorDenied;
+            policy = attachment.Store.SetPolicy(attachment.Room, target, revision, directorDenied, actor.Id, attachment.Credential, allowShell);
+        }
+
+        return ToolResult.Ok("Effective restrictions and Director shell approval (host ceilings also apply).",
+            new { policy, groups = AgentBoardStore.CapabilityGroups });
     }
     internal ToolResult ChangeRole(string target,string role)
     {
@@ -231,12 +244,17 @@ public sealed class UniversalAgentAccess
 
     public bool AllowsForConnection(ToolDefinition tool)
     {
-        if (!Collaborative) return Allows(tool);
+        if (!Collaborative)
+            return Allows(tool);
+
         if (tool.Name is "agent_join" or "agent_history" or "agent_resume" or "agent_policy" or "agent_role" or "candidate_decide" or "candidate_reviews" or "candidate_create" or "candidate_list" or
-            "candidate_review" or "candidate_submit" or "candidate_integrate" or "candidate_reconcile" or "git_commit" or "git_checkpoint") return true;
+            "candidate_review" or "candidate_submit" or "candidate_integrate" or "candidate_reconcile" or "git_commit" or "git_checkpoint")
+            return true;
+
         if (tool.Category == "board")
             return tool.Name is "board_sync" or "board_wait" or "board_post" or "board_ack" or
                 "board_task" or "board_pin" or "board_invite";
+
         // Shared checkout: direct Git mutations stay owner-only (named agents commit
         // inside private candidates). run_command is listed so the Director can use
         // it; Check requires the Director's explicit approval for every subagent.
@@ -244,6 +262,7 @@ public sealed class UniversalAgentAccess
         // already creates any missing parent folders.
         if (tool.Name == "create_directory" || tool.Category == "git" && !tool.IsReadOnly)
             return false;
+
         return Allows(tool);
     }
 
@@ -303,17 +322,20 @@ public sealed class UniversalAgentAccess
             if (a is null) return ToolResult.Fail("identity_required", "Call agent_join with a unique username before working.");
             // Reattachment rotates the board credential. Every operation, including
             // queued writes, revalidates it before it can touch a file.
-            var (actor,policy)=a.Store.AuthenticateWithPolicy(a.Room, a.Agent.Id, a.Credential);
-            var group=AgentBoardStore.Capability(tool,args);
-            if(group is not null && policy.Denied.Contains(group))
-                return ToolResult.Fail("policy_denied","Owner or Director restricted capability: "+group);
+            var (actor, policy) = a.Store.AuthenticateWithPolicy(a.Room, a.Agent.Id, a.Credential);
+            var group = AgentBoardStore.Capability(tool, args);
+            if (group is not null && policy.Denied.Contains(group))
+                return ToolResult.Fail("policy_denied", "Owner or Director restricted capability: " + group);
+
             // Reviewers are read-only even if the Director approved shell.
             if (actor.Role == "reviewer" && tool.Name == "run_command")
-                return ToolResult.Fail("authorization_required","Reviewer role is read-only; ask QA or a worker to run commands.");
+                return ToolResult.Fail("authorization_required", "Reviewer role is read-only; ask QA or a worker to run commands.");
+
             // Shell is Director-only by default. A worker or QA agent must be
             // approved for this capability by the Director before it can run.
             if (group == "shell" && actor.Role != "coordinator" && !policy.ShellGranted)
-                return ToolResult.Fail("director_approval_required","Only the Director can approve shell commands for this agent.");
+                return ToolResult.Fail("director_approval_required", "Only the Director can approve shell commands for this agent.");
+
             if (AgentCandidates.CheckCurrent(tool) is { } candidateDenied) return candidateDenied;
             if (tool.Name is "git_commit" or "git_checkpoint" && !CanUseCandidate(ExecutionWorkspace))
                 return ToolResult.Fail("candidate_required","Direct shared Git mutations are owner-only. Commit in a private candidate.");

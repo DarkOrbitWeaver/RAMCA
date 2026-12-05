@@ -68,8 +68,12 @@ public static class ProjectContextTools
                     ["solutions"] = Take(projectInfo, "solutions", maxProjects),
                     ["projects"] = Take(projectInfo, "projects", maxProjects),
                     ["manifests"] = Take(projectInfo, "manifests", maxProjects),
+                    ["projectKinds"] = Take(projectInfo, "kinds", 16),
+                    ["recipes"] = Take(projectInfo, "recipes", 24),
                     ["tree"] = Take(tree, "entries", maxTree),
                     ["treeTruncated"] = tree?["truncated"]?.DeepClone(),
+                    ["metadataTruncated"] = new[] { "solutions", "projects", "manifests", "recipes" }.Any(field =>
+                        (projectInfo?[field] as JsonArray)?.Count > (field == "recipes" ? 24 : maxProjects)),
                     ["errors"] = errors
                 };
                 var serialized = JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions);
@@ -77,7 +81,7 @@ public static class ProjectContextTools
                 {
                     // Large project metadata is not silently claimed complete.
                     payload["truncated"] = true;
-                    foreach (var field in new[] { "tree", "projects", "solutions", "manifests" })
+                    foreach (var field in new[] { "tree", "projects", "solutions", "manifests", "recipes" })
                         if (payload[field] is JsonArray list)
                             while (list.Count > 0 &&
                                 JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions).Length > 24_000)

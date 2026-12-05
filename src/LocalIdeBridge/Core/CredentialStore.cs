@@ -1,4 +1,5 @@
-using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -43,6 +44,7 @@ public sealed partial class CredentialStore
                 var existing = File.ReadAllText(_paths.SecretKeyFile, Encoding.UTF8).Trim();
                 if (existing.StartsWith(KeyPrefix, StringComparison.Ordinal) && existing.Length >= 36)
                 {
+                    RestrictFilePermissions(_paths.SecretKeyFile);
                     _currentKey = existing;
                     _currentHash = SHA256.HashData(Encoding.UTF8.GetBytes(existing));
                     LastRotatedUtc = File.GetLastWriteTimeUtc(_paths.SecretKeyFile);
@@ -76,8 +78,7 @@ public sealed partial class CredentialStore
 
         var key = KeyPrefix + encoded;
         Directory.CreateDirectory(_paths.DataDir);
-        PortablePaths.AtomicWriteAllText(_paths.SecretKeyFile, key + Environment.NewLine);
-        RestrictFilePermissions(_paths.SecretKeyFile);
+        WritePrivateFile(_paths.SecretKeyFile, key + Environment.NewLine);
 
         _currentKey = key;
         _currentHash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
@@ -183,39 +184,65 @@ public sealed partial class CredentialStore
         return result;
     }
 
-    private static void RestrictFilePermissions(string path)
+    internal static void WritePrivateFile(string path, string content)
     {
+        var directory = Path.GetDirectoryName(path)!;
+        Directory.CreateDirectory(directory);
+        var staged = Path.Combine(directory, ".ramca-key-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
-            if (OperatingSystem.IsWindows())
+            // Do not write the credential until its ACL is private.
+            using (new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            RestrictFilePermissions(staged);
+            using (var stream = new FileStream(staged, FileMode.Open, FileAccess.Write, FileShare.None))
             {
-                var user = Environment.UserName;
-                if (!string.IsNullOrWhiteSpace(user))
+                var bytes = Encoding.UTF8.GetBytes(content);
+                try
                 {
-                    using var proc = Process.Start(new ProcessStartInfo
-                    {
-                        FileName = "icacls",
-                        ArgumentList = { path, "/inheritance:r", "/grant:r", $"{Environment.UserDomainName}\\{user}:(R,W)" },
-                        CreateNoWindow = true,
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true
-                    });
-                    if (proc is null || !proc.WaitForExit(3000) || proc.ExitCode != 0)
-                    {
-                        try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
-                        throw new IOException("Could not restrict RAMCA access-key file permissions.");
-                    }
+                    stream.Write(bytes);
+                    stream.Flush(flushToDisk: true);
                 }
+                finally { CryptographicOperations.ZeroMemory(bytes); }
             }
-            else
-            {
-                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
+
+            // Older releases granted read/write, but not delete or replacement.
+            if (File.Exists(path))
+                RestrictFilePermissions(path);
+            File.Move(staged, path, overwrite: true);
         }
-        catch (Exception ex)
+        catch (Exception error)
         {
-            throw new IOException("Could not secure RAMCA access-key file; refusing to start with unverified permissions.", ex);
+            try { if (File.Exists(staged)) File.Delete(staged); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException("Credential save failed and its private staging file could not be removed.",
+                    new AggregateException(error, cleanup));
+            }
+            throw;
+        }
+    }
+
+    internal static void DeletePrivateFile(string path)
+    {
+        if (!File.Exists(path)) return;
+        RestrictFilePermissions(path);
+        File.Delete(path);
+    }
+
+    private static void RestrictFilePermissions(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var user = identity.User ?? throw new IOException("Cannot determine the Windows user SID.");
+            var security = new FileSecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.Modify, AccessControlType.Allow));
+            new FileInfo(path).SetAccessControl(security);
+        }
+        else
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
     }
 }

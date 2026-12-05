@@ -321,7 +321,7 @@ public static class JobAndWorkflowTools
         yield return new ToolDefinition(
             Name: "workflow_run",
             Category: "workflows",
-            Description: "Executes a dependency-aware DAG workflow with parallel independent read-only steps, write-locked sequential modifications, conditional runIf branching, retries, timeouts, and durable checkpoints.",
+            Description: "Run inline steps or a saved .ramca/recipes/<name>.json workflow. Supports dependencies, parallel reads, result bindings, bounded outputs and durable checkpoints.",
             IsReadOnly: false,
             IsIdempotent: false,
             SideEffects: "Executes configured workflow steps and persists workflow state in data/state.db.",
@@ -329,12 +329,16 @@ public static class JobAndWorkflowTools
             [
                 new("name", "string", "Human-readable workflow name.", Default: "workflow"),
                 new("steps", "array", "Ordered list of workflow step objects: { id, tool, arguments?, dependsOn?, runIf?, timeoutSeconds?, retries?, continueOnError?, checkpointAfter?, returnPointers?, returnMaxBytes? }.",
-                    Required: true, ItemsSchema: new JsonObject { ["type"] = "object" }),
+                    ItemsSchema: new JsonObject { ["type"] = "object" }),
+                new("recipe", "string", "Saved recipe name (without .json); use instead of steps."),
+                new("inputs", "object", "Recipe inputs referenced by { $param: name } in step arguments."),
+                new("expectedRecipeSha256", "string", "Optional exact recipe file version."),
                 new("maxParallelism", "integer", "Optional max concurrency for independent read-only steps."),
                 new("async", "boolean", "If true, launches the workflow as a background job and returns jobId immediately.", Default: false)
             ],
             Handler: async (args, ctx, ct) =>
             {
+                args = WorkflowRecipes.Expand(guard, args);
                 if (args.OptionalBool("async", false) && ctx.JobId is null)
                 {
                     var syncArgs = (JsonObject)args.DeepClone();

@@ -13,9 +13,22 @@ internal static class NativeAppearance
     [DllImport("user32.dll",SetLastError=true)]
     [return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool SystemParametersInfo(uint action,uint parameter,[MarshalAs(UnmanagedType.Bool)]out bool value,uint flags);
+    private static readonly Icon AppIcon = LoadIcon("Ramca.AppIcon");
+    private static readonly Icon WindowIcon = LoadIcon("Ramca.WindowIcon");
+    private static Icon LoadIcon(string name)
+    {
+        using var stream = typeof(NativeAppearance).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException("Missing icon resource: " + name);
+        using var icon = new Icon(stream);
+        return (Icon)icon.Clone();
+    }
+    [DllImport("user32.dll", EntryPoint="SendMessageW")]
+    private static extern IntPtr SetWindowIcon(IntPtr hwnd, uint message, IntPtr kind, IntPtr icon);
     internal static bool MotionEnabled=>SystemParametersInfo(0x1042,0,out var enabled,0)&&enabled;
     internal static void Apply(Form form)
     {
+        form.Icon = AppIcon;
+        SetWindowIcon(form.Handle, 0x0080, IntPtr.Zero, WindowIcon.Handle);
         int enabled=Theme.Light?0:1;
         DwmSetWindowAttribute(form.Handle,20,ref enabled,sizeof(int));
         int caption=ColorTranslator.ToWin32(Theme.Bar),text=ColorTranslator.ToWin32(Theme.Text),border=ColorTranslator.ToWin32(Theme.Border);

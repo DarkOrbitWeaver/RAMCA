@@ -156,10 +156,10 @@ public sealed partial class AgentBoardStore
             command.ExecuteNonQuery();
             // Older board databases predate the Director shell approval flag.
             // Adding it with default 0 keeps existing subagents denied.
-            using (var columns = conn.CreateCommand())
+            using (var columnCheck = conn.CreateCommand())
             {
-                columns.CommandText = "SELECT COUNT(*) FROM pragma_table_info('board_policies') WHERE name='shell_granted';";
-                if (Convert.ToInt64(columns.ExecuteScalar()) == 0)
+                columnCheck.CommandText = "SELECT COUNT(*) FROM pragma_table_info('board_policies') WHERE name='shell_granted';";
+                if (Convert.ToInt64(columnCheck.ExecuteScalar()) == 0)
                 {
                     using var alter = conn.CreateCommand();
                     alter.CommandText = "ALTER TABLE board_policies ADD COLUMN shell_granted INTEGER NOT NULL DEFAULT 0;";

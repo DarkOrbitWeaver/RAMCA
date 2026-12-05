@@ -7,436 +7,762 @@ namespace Ramca.Desktop;
 
 internal sealed partial class MainWindow
 {
-    private const int ActAll=0,ActJobs=1,ActCalls=2,ActErrors=3,ActSessions=4,ActGit=5;
+    private const int ActAll = 0, ActJobs = 1, ActCalls = 2, ActErrors = 3, ActSessions = 4, ActGit = 5;
     private DataList<FeedItem>? allList;
     private DataList<JobRecord>? jobList;
-    private DataList<ToolCallRecord>? callList,errorList;
+    private DataList<ToolCallRecord>? callList, errorList;
     private DataList<SessionRecord>? sessionList;
     private DataList<GitCheckpointRecord>? checkpointList;
     private RichTextBox? activityDetails;
-    private RamcaButton? readOutputButton,cancelJobButton,logMoreButton;
+    private RamcaButton? readOutputButton, cancelJobButton, logMoreButton;
     private string? selectedLog;
     private ActivityTabs? activityTabs;
     private bool refreshingActivity;
-    private int logNextLine=1;
+    private int logNextLine = 1;
     private bool logHasMore;
 
-    private static string KindLabel(FeedKind k)=>k switch
+    private static string KindLabel(FeedKind kind)
     {
-        FeedKind.Message=>"Message",FeedKind.Edit=>"Edit",FeedKind.Command=>"Call",FeedKind.Job=>"Job",
-        FeedKind.Task=>"Task",FeedKind.Candidate=>"Candidate",FeedKind.Git=>"Git",_=>"Error"
-    };
-    private static Tone KindTone(FeedItem i)=>i.Kind switch
+        switch (kind)
+        {
+            case FeedKind.Message: return "Message";
+            case FeedKind.Edit: return "Edit";
+            case FeedKind.Command: return "Call";
+            case FeedKind.Job: return "Job";
+            case FeedKind.Task: return "Task";
+            case FeedKind.Candidate: return "Candidate";
+            case FeedKind.Git: return "Git";
+            default: return "Error";
+        }
+    }
+
+    private static Tone KindTone(FeedItem item)
     {
-        FeedKind.Error=>Tone.Danger,FeedKind.Message=>Tone.Info,FeedKind.Edit=>Tone.Accent,FeedKind.Task=>Tone.Warning,
-        FeedKind.Candidate=>Tone.Warning,FeedKind.Git=>Tone.Info,_=>Tone.Neutral
-    };
+        switch (item.Kind)
+        {
+            case FeedKind.Error: return Tone.Danger;
+            case FeedKind.Message: return Tone.Info;
+            case FeedKind.Edit: return Tone.Accent;
+            case FeedKind.Task: return Tone.Warning;
+            case FeedKind.Candidate: return Tone.Warning;
+            case FeedKind.Git: return Tone.Info;
+            default: return Tone.Neutral;
+        }
+    }
 
     private Control CreateActivity()
     {
-        var all=new DataList<FeedItem>(i=>[Fmt.Time(i.At),KindLabel(i.Kind),i.Actor.Length>0?i.Actor:"—",i.Title+(i.Detail.Length>0?"  —  "+i.Detail:""),i.Badge??""],
-            ("Time",62),("Type",104),("Agent",130),("What",380),("Result",100));
-        allList=all;
-        all.Style=(i,col)=>col switch
+        var timeline = new DataList<FeedItem>(
+            item => [Fmt.Time(item.At), KindLabel(item.Kind), item.Actor.Length > 0 ? item.Actor : "—", item.Title + (item.Detail.Length > 0 ? "  —  " + item.Detail : ""), item.Badge ?? ""],
+            ("Time", 62), ("Type", 104), ("Agent", 130), ("What", 380), ("Result", 100));
+        allList = timeline;
+        timeline.Style = (item, column) =>
         {
-            0=>new CellStyle(Tone:Tone.Muted),
-            1=>new CellStyle(Tone:KindTone(i),Pill:true),
-            2=>i.ActorId is not null&&i.Actor.Length>0?new CellStyle(Avatar:true,AvatarId:i.ActorId):new CellStyle(Tone:Tone.Muted),
-            3=>new CellStyle(Icon:i.Icon,IconTone:i.Tone==Tone.Neutral?Tone.Muted:i.Tone,Tone:i.Tone==Tone.Danger?Tone.Danger:null),
-            _=>new CellStyle(Tone:i.BadgeTone,Pill:true)
+            switch (column)
+            {
+                case 0:
+                    return new CellStyle(Tone: Tone.Muted);
+                case 1:
+                    return new CellStyle(Tone: KindTone(item), Pill: true);
+                case 2:
+                    if (item.ActorId is not null && item.Actor.Length > 0) return new CellStyle(Avatar: true, AvatarId: item.ActorId);
+                    return new CellStyle(Tone: Tone.Muted);
+                case 3:
+                    return new CellStyle(Icon: item.Icon, IconTone: item.Tone == Tone.Neutral ? Tone.Muted : item.Tone, Tone: item.Tone == Tone.Danger ? Tone.Danger : null);
+                default:
+                    return new CellStyle(Tone: item.BadgeTone, Pill: true);
+            }
         };
-        all.EmptyText="No activity yet";all.EmptyHint="Messages, edits, commands, jobs, tasks and checkpoints appear here as one timeline.";
-        var jobs=new DataList<JobRecord>(j=>[j.ToolName,Fmt.JobStatus(j.Status).Label,AgentName(j.SessionId),Fmt.Ago(j.CreatedAtUtc)],("Job",180),("Status",120),("Agent",130),("Created",110));
-        jobList=jobs;
-        jobs.Style=(j,col)=>col switch
+        timeline.EmptyText = "No activity yet";
+        timeline.EmptyHint = "Messages, edits, commands, jobs, tasks and checkpoints appear here as one timeline.";
+
+        var jobs = new DataList<JobRecord>(
+            job => [job.ToolName, Fmt.JobStatus(job.Status).Label, AgentName(job.SessionId), Fmt.Ago(job.CreatedAtUtc)],
+            ("Job", 180), ("Status", 120), ("Agent", 130), ("Created", 110));
+        jobList = jobs;
+        jobs.Style = (job, column) =>
         {
-            0=>new CellStyle(Icon:"clock",IconTone:Fmt.JobStatus(j.Status).Tone),
-            1=>new CellStyle(Tone:Fmt.JobStatus(j.Status).Tone,Pill:true,Dot:true),
-            2=>new CellStyle(Avatar:true,AvatarId:j.SessionId),
-            _=>new CellStyle(Tone:Tone.Muted)
+            switch (column)
+            {
+                case 0:
+                    return new CellStyle(Icon: "clock", IconTone: Fmt.JobStatus(job.Status).Tone);
+                case 1:
+                    return new CellStyle(Tone: Fmt.JobStatus(job.Status).Tone, Pill: true, Dot: true);
+                case 2:
+                    return new CellStyle(Avatar: true, AvatarId: job.SessionId);
+                default:
+                    return new CellStyle(Tone: Tone.Muted);
+            }
         };
-        jobs.EmptyText="No jobs yet";jobs.EmptyHint="Long-running builds, tests and commands started as jobs appear here.";
-        var calls=new DataList<ToolCallRecord>(c=>[c.ToolName,c.Success?"OK":"Error",AgentName(c.SessionId),Fmt.Duration(c.DurationMs),Fmt.Ago(c.CreatedAtUtc)],
-            ("Tool",180),("Result",90),("Agent",130),("Duration",90),("When",90));
-        callList=calls;
-        calls.Style=(c,col)=>col switch
+        jobs.EmptyText = "No jobs yet";
+        jobs.EmptyHint = "Long-running builds, tests and commands started as jobs appear here.";
+
+        var calls = new DataList<ToolCallRecord>(
+            call => [call.ToolName, call.Success ? "OK" : "Error", AgentName(call.SessionId), Fmt.Duration(call.DurationMs), Fmt.Ago(call.CreatedAtUtc)],
+            ("Tool", 180), ("Result", 90), ("Agent", 130), ("Duration", 90), ("When", 90));
+        callList = calls;
+        calls.Style = (call, column) =>
         {
-            0=>new CellStyle(Icon:CallIcon(c),IconTone:c.Success?Tone.Muted:Tone.Danger),
-            1=>new CellStyle(Tone:c.Success?Tone.Success:Tone.Danger,Pill:true),
-            2=>new CellStyle(Avatar:true,AvatarId:c.SessionId),
-            _=>new CellStyle(Tone:Tone.Muted)
+            switch (column)
+            {
+                case 0:
+                    return new CellStyle(Icon: CallIcon(call), IconTone: call.Success ? Tone.Muted : Tone.Danger);
+                case 1:
+                    return new CellStyle(Tone: call.Success ? Tone.Success : Tone.Danger, Pill: true);
+                case 2:
+                    return new CellStyle(Avatar: true, AvatarId: call.SessionId);
+                default:
+                    return new CellStyle(Tone: Tone.Muted);
+            }
         };
-        calls.EmptyText="No tool calls yet";
-        var errors=new DataList<ToolCallRecord>(c=>[c.ToolName,c.ErrorCode??"error",AgentName(c.SessionId),Fmt.Ago(c.CreatedAtUtc)],("Tool",170),("Error",170),("Agent",130),("When",90));
-        errorList=errors;
-        errors.Style=(c,col)=>col switch
+        calls.EmptyText = "No tool calls yet";
+
+        var errors = new DataList<ToolCallRecord>(
+            call => [call.ToolName, call.ErrorCode ?? "error", AgentName(call.SessionId), Fmt.Ago(call.CreatedAtUtc)],
+            ("Tool", 170), ("Error", 170), ("Agent", 130), ("When", 90));
+        errorList = errors;
+        errors.Style = (call, column) =>
         {
-            0=>new CellStyle(Icon:"error",IconTone:Tone.Danger),
-            1=>new CellStyle(Tone:Tone.Danger,Pill:true),
-            2=>new CellStyle(Avatar:true,AvatarId:c.SessionId),
-            _=>new CellStyle(Tone:Tone.Muted)
+            switch (column)
+            {
+                case 0:
+                    return new CellStyle(Icon: "error", IconTone: Tone.Danger);
+                case 1:
+                    return new CellStyle(Tone: Tone.Danger, Pill: true);
+                case 2:
+                    return new CellStyle(Avatar: true, AvatarId: call.SessionId);
+                default:
+                    return new CellStyle(Tone: Tone.Muted);
+            }
         };
-        errors.EmptyText="No errors";errors.EmptyHint="Failed tool calls appear here with their error code and summary.";
-        var sessions=new DataList<SessionRecord>(s=>[AgentName(s.Id),Fmt.Humanize(s.Status),s.ToolCallCount.ToString(),s.ErrorCount.ToString(),Fmt.Ago(s.UpdatedAtUtc)],
-            ("Session",180),("State",100),("Calls",70),("Errors",70),("Updated",100));
-        sessionList=sessions;
-        sessions.Style=(s,col)=>col switch
+        errors.EmptyText = "No errors";
+        errors.EmptyHint = "Failed tool calls appear here with their error code and summary.";
+
+        var sessions = new DataList<SessionRecord>(
+            session => [AgentName(session.Id), Fmt.Humanize(session.Status), session.ToolCallCount.ToString(), session.ErrorCount.ToString(), Fmt.Ago(session.UpdatedAtUtc)],
+            ("Session", 180), ("State", 100), ("Calls", 70), ("Errors", 70), ("Updated", 100));
+        sessionList = sessions;
+        sessions.Style = (session, column) =>
         {
-            0=>new CellStyle(Avatar:true,AvatarId:s.Id),
-            1=>new CellStyle(Tone:Tone.Info),
-            3=>new CellStyle(Tone:s.ErrorCount>0?Tone.Danger:Tone.Muted),
-            _=>new CellStyle(Tone:Tone.Muted)
+            switch (column)
+            {
+                case 0:
+                    return new CellStyle(Avatar: true, AvatarId: session.Id);
+                case 1:
+                    return new CellStyle(Tone: Tone.Info);
+                case 3:
+                    return new CellStyle(Tone: session.ErrorCount > 0 ? Tone.Danger : Tone.Muted);
+                default:
+                    return new CellStyle(Tone: Tone.Muted);
+            }
         };
-        sessions.EmptyText="No sessions yet";
-        var checkpoints=new DataList<GitCheckpointRecord>(c=>[c.Label,c.Branch,Fmt.Short(c.CommitSha),Fmt.Ago(c.CreatedAtUtc)],("Checkpoint",200),("Branch",120),("Commit",90),("When",100));
-        checkpointList=checkpoints;
-        checkpoints.Style=(c,col)=>col switch
+        sessions.EmptyText = "No sessions yet";
+
+        var checkpoints = new DataList<GitCheckpointRecord>(
+            checkpoint => [checkpoint.Label, checkpoint.Branch, Fmt.Short(checkpoint.CommitSha), Fmt.Ago(checkpoint.CreatedAtUtc)],
+            ("Checkpoint", 200), ("Branch", 120), ("Commit", 90), ("When", 100));
+        checkpointList = checkpoints;
+        checkpoints.Style = (checkpoint, column) =>
         {
-            0=>new CellStyle(Icon:"commit",IconTone:Tone.Info),
-            1=>new CellStyle(Icon:"branch",IconTone:Tone.Muted),
-            _=>new CellStyle(Tone:Tone.Muted)
+            switch (column)
+            {
+                case 0:
+                    return new CellStyle(Icon: "commit", IconTone: Tone.Info);
+                case 1:
+                    return new CellStyle(Icon: "branch", IconTone: Tone.Muted);
+                default:
+                    return new CellStyle(Tone: Tone.Muted);
+            }
         };
-        checkpoints.EmptyText="No Git checkpoints yet";
-        activityDetails=Theme.Reader();
-        var tabs=new ActivityTabs();activityTabs=tabs;
-        tabs.Add("All",all,"activity","One timeline of everything");
-        tabs.Add("Jobs",jobs,"clock","Queued, running and finished jobs");
-        tabs.Add("Calls",calls,"log","Every tool call with result and duration");
-        tabs.Add("Errors",errors,"error","Failed tool calls");
-        tabs.Add("Sessions",sessions,"user","Local and agent sessions");
-        tabs.Add("Git",checkpoints,"commit","Git checkpoints");
-        foreach(var view in new ListView[]{all,jobs,calls,errors,sessions,checkpoints})
-            view.SelectedIndexChanged+=(_,_)=>{if(!refreshingActivity){selectedLog=null;logHasMore=false;ShowActivityDetail();}};
-        foreach(var view in new ListView[]{all,jobs,calls,errors})view.ItemActivate+=(_,_)=>_=ReadJobLog();
-        tabs.SelectedIndexChanged+=(_,_)=>{selectedLog=null;logHasMore=false;ShowActivityDetail();};
-        readOutputButton=Theme.Button("Read output",()=>_=ReadJobLog(),"log",ButtonKind.Primary,"Load the execution log for the selected job or call (double-click a row)");
-        logMoreButton=Theme.Button("Next page",()=>_=NextLog(),"chevron-down",ButtonKind.Secondary,"Load the next 150 log lines");
-        cancelJobButton=Theme.Button("Cancel job",()=>_=CancelJob(),"stop",ButtonKind.Danger,"Request cancellation; the job reports its real terminal state");
-        var more=MoreButton(
-            new MenuEntry("New local session…","plus",()=>_=NewSession(),Tip:"Start a fresh default session for local calls"),
-            new MenuEntry("Steering note…","send",()=>_=SteeringNote(),Tip:"Instructions attached to the current local session"));
-        return Page("Activity","Everything that ran — jobs, tool calls, errors, sessions and Git checkpoints — with real results and logs.",
-            SplitView(tabs,DetailPanel(Theme.Wrap(activityDetails),readOutputButton,logMoreButton,cancelJobButton,more),660));
+        checkpoints.EmptyText = "No Git checkpoints yet";
+
+        activityDetails = Theme.Reader();
+        var tabs = new ActivityTabs();
+        activityTabs = tabs;
+        tabs.Add("All", timeline, "activity", "One timeline of everything");
+        tabs.Add("Jobs", jobs, "clock", "Queued, running and finished jobs");
+        tabs.Add("Calls", calls, "log", "Every tool call with result and duration");
+        tabs.Add("Errors", errors, "error", "Failed tool calls");
+        tabs.Add("Sessions", sessions, "user", "Local and agent sessions");
+        tabs.Add("Git", checkpoints, "commit", "Git checkpoints");
+
+        foreach (var view in new ListView[] { timeline, jobs, calls, errors, sessions, checkpoints })
+        {
+            view.SelectedIndexChanged += (_, _) =>
+            {
+                if (refreshingActivity) return;
+                selectedLog = null;
+                logHasMore = false;
+                ShowActivityDetail();
+            };
+        }
+
+        foreach (var view in new ListView[] { timeline, jobs, calls, errors })
+        {
+            view.ItemActivate += (_, _) => _ = ReadJobLog();
+        }
+
+        tabs.SelectedIndexChanged += (_, _) =>
+        {
+            selectedLog = null;
+            logHasMore = false;
+            ShowActivityDetail();
+        };
+
+        readOutputButton = Theme.Button("Read output", () => _ = ReadJobLog(), "log", ButtonKind.Primary, "Load the execution log for the selected job or call (double-click a row)");
+        logMoreButton = Theme.Button("Next page", () => _ = NextLog(), "chevron-down", ButtonKind.Secondary, "Load the next 150 log lines");
+        cancelJobButton = Theme.Button("Cancel job", () => _ = CancelJob(), "stop", ButtonKind.Danger, "Request cancellation; the job reports its real terminal state");
+        var more = MoreButton(
+            new MenuEntry("New local session…", "plus", () => _ = NewSession(), Tip: "Start a fresh default session for local calls"),
+            new MenuEntry("Steering note…", "send", () => _ = SteeringNote(), Tip: "Instructions attached to the current local session"));
+
+        return Page("Activity", "Everything that ran — jobs, tool calls, errors, sessions and Git checkpoints — with real results and logs.",
+            SplitView(tabs, DetailPanel(Theme.Wrap(activityDetails), readOutputButton, logMoreButton, cancelJobButton, more), 480),
+            Theme.Button("Console", () => { Navigate("Console"); consoleInput?.Focus(); }, "terminal", ButtonKind.Secondary, "Run commands in this project"));
     }
+
     private void UpdateActivity()
     {
-        if(activityTabs is null)return;
-        refreshingActivity=true;
+        if (activityTabs is null) return;
+        refreshingActivity = true;
         try
         {
-            allList?.SetRows(BuildFeed(snapshot,true),i=>i.Key);
-            jobList?.SetRows(snapshot.Jobs,j=>j.Id);
-            callList?.SetRows(snapshot.Calls,c=>c.Id.ToString());
-            errorList?.SetRows(snapshot.Calls.Where(c=>!c.Success).ToArray(),c=>c.Id.ToString());
-            sessionList?.SetRows(snapshot.Sessions,s=>s.Id);
-            checkpointList?.SetRows(snapshot.Checkpoints,c=>c.Id);
-            foreach(var view in new ListView?[]{allList,jobList,callList,errorList,sessionList,checkpointList})view?.Invalidate();
+            allList?.SetRows(BuildFeed(snapshot, true), item => item.Key);
+            jobList?.SetRows(snapshot.Jobs, job => job.Id);
+            callList?.SetRows(snapshot.Calls, call => call.Id.ToString());
+            errorList?.SetRows(snapshot.Calls.Where(call => !call.Success).ToArray(), call => call.Id.ToString());
+            sessionList?.SetRows(snapshot.Sessions, session => session.Id);
+            checkpointList?.SetRows(snapshot.Checkpoints, checkpoint => checkpoint.Id);
+            foreach (var view in new ListView?[] { allList, jobList, callList, errorList, sessionList, checkpointList })
+            {
+                view?.Invalidate();
+            }
         }
-        finally{refreshingActivity=false;}
-        activityTabs.SetBadge(ActJobs,snapshot.Jobs.Count(j=>j.Status is "running" or "queued"),Tone.Accent);
-        activityTabs.SetBadge(ActErrors,snapshot.Calls.Count(c=>!c.Success),Tone.Danger);
-        if(selectedLog is null)ShowActivityDetail();else UpdateJobActions();
+        finally
+        {
+            refreshingActivity = false;
+        }
+
+        activityTabs.SetBadge(ActJobs, snapshot.Jobs.Count(job => job.Status is "running" or "queued"), Tone.Accent);
+        activityTabs.SetBadge(ActErrors, snapshot.Calls.Count(call => !call.Success), Tone.Danger);
+        if (selectedLog is null) ShowActivityDetail();
+        else UpdateJobActions();
     }
-    private object? ActivitySelection()=>activityTabs?.SelectedIndex switch
+
+    private object? ActivitySelection()
     {
-        ActAll=>allList?.Current?.Source,
-        ActJobs=>jobList?.Current,
-        ActCalls=>callList?.Current,
-        ActErrors=>errorList?.Current,
-        ActSessions=>sessionList?.Current,
-        ActGit=>checkpointList?.Current,
-        _=>null
-    };
-    private string? LogIdFor(object? item)=>item switch
+        switch (activityTabs?.SelectedIndex)
+        {
+            case ActAll: return allList?.Current?.Source;
+            case ActJobs: return jobList?.Current;
+            case ActCalls: return callList?.Current;
+            case ActErrors: return errorList?.Current;
+            case ActSessions: return sessionList?.Current;
+            case ActGit: return checkpointList?.Current;
+            default: return null;
+        }
+    }
+
+    private string? LogIdFor(object? item)
     {
-        JobRecord j=>j.LogExecId,
-        ToolCallRecord c=>recentExecutionIds.TryGetValue(c.Id,out var id)?id:null,
-        _=>null
-    };
+        switch (item)
+        {
+            case JobRecord job:
+                return job.LogExecId;
+            case ToolCallRecord call:
+                return recentExecutionIds.TryGetValue(call.Id, out var logId) ? logId : null;
+            default:
+                return null;
+        }
+    }
+
     private void ShowActivityDetail()
     {
-        if(activityDetails is null)return;
-        var item=ActivitySelection();
+        if (activityDetails is null) return;
+        var item = ActivitySelection();
         UpdateJobActions();
-        if(selectedLog is not null)return;
-        var box=activityDetails;
-        switch(item)
+        if (selectedLog is not null) return;
+
+        var box = activityDetails;
+        switch (item)
         {
-            case JobRecord j:
+            case JobRecord job:
             {
-                var (label,tone)=Fmt.JobStatus(j.Status);
-                RichWriter.Show(box,"job:"+j.Id+j.Status+j.CompletedAtUtc,x=>{
-                    x.Title("Job · "+j.ToolName).Subtitle(label,Theme.ToneText(tone));
-                    x.Section("Details").Field("Agent",AgentName(j.SessionId),AgentColors.For(j.SessionId)).Field("Created",Fmt.Stamp(j.CreatedAtUtc))
-                        .Field("Started",j.StartedAtUtc is {} started?Fmt.Stamp(started):"—").Field("Completed",j.CompletedAtUtc is {} done?Fmt.Stamp(done):"—")
-                        .Field("Workspace",j.Workspace).Field("Job ID",j.Id).Field("Log",j.LogExecId??"No log");
-                    if(!string.IsNullOrWhiteSpace(j.ErrorMessage))x.Section("Error").Line(j.ErrorMessage,Theme.ErrorText);
-                    x.Gap().Note(j.LogExecId is null?"This job has no execution log.":"Choose Read output (or double-click the row) to page through the log.");
+                var (label, tone) = Fmt.JobStatus(job.Status);
+                RichWriter.Show(box, "job:" + job.Id + job.Status + job.CompletedAtUtc, writer =>
+                {
+                    writer.Title("Job · " + job.ToolName).Subtitle(label, Theme.ToneText(tone));
+                    writer.Section("Details")
+                        .Field("Agent", AgentName(job.SessionId), AgentColors.For(job.SessionId))
+                        .Field("Created", Fmt.Stamp(job.CreatedAtUtc))
+                        .Field("Started", job.StartedAtUtc is { } started ? Fmt.Stamp(started) : "—")
+                        .Field("Completed", job.CompletedAtUtc is { } done ? Fmt.Stamp(done) : "—")
+                        .Field("Workspace", job.Workspace)
+                        .Field("Job ID", job.Id)
+                        .Field("Log", job.LogExecId ?? "No log");
+                    if (!string.IsNullOrWhiteSpace(job.ErrorMessage))
+                    {
+                        writer.Section("Error").Line(job.ErrorMessage, Theme.ErrorText);
+                    }
+                    writer.Gap().Note(job.LogExecId is null
+                        ? "This job has no execution log."
+                        : "Choose Read output (or double-click the row) to page through the log.");
                 });
                 break;
             }
-            case ToolCallRecord c:
+            case ToolCallRecord call:
             {
-                RichWriter.Show(box,"call:"+c.Id,x=>{
-                    x.Title(c.ToolName).Subtitle(c.Success?"Succeeded in "+Fmt.Duration(c.DurationMs):"Failed · "+(c.ErrorCode??"error"),c.Success?Theme.SuccessText:Theme.ErrorText);
-                    x.Section("Summary").Line(Host.Credentials.Redact(c.Summary),c.Success?null:Theme.ErrorText);
-                    x.Section("Details").Field("Agent",AgentName(c.SessionId),AgentColors.For(c.SessionId)).Field("Category",Fmt.Humanize(c.Category))
-                        .Field("When",Fmt.Stamp(c.CreatedAtUtc)).Field("Workspace",c.Workspace).Field("Session",c.SessionId);
-                    x.Gap().Note(LogIdFor(c) is null?"Direct-call output logs are kept for recent calls in this RAMCA session only.":"Choose Read output to page through the log.");
+                RichWriter.Show(box, "call:" + call.Id, writer =>
+                {
+                    var subtitle = call.Success ? "Succeeded in " + Fmt.Duration(call.DurationMs) : "Failed · " + (call.ErrorCode ?? "error");
+                    var subtitleColor = call.Success ? Theme.SuccessText : Theme.ErrorText;
+                    writer.Title(call.ToolName).Subtitle(subtitle, subtitleColor);
+                    writer.Section("Summary").Line(Host.Credentials.Redact(call.Summary), call.Success ? null : Theme.ErrorText);
+                    writer.Section("Details")
+                        .Field("Agent", AgentName(call.SessionId), AgentColors.For(call.SessionId))
+                        .Field("Category", Fmt.Humanize(call.Category))
+                        .Field("When", Fmt.Stamp(call.CreatedAtUtc))
+                        .Field("Workspace", call.Workspace)
+                        .Field("Session", call.SessionId);
+                    writer.Gap().Note(LogIdFor(call) is null
+                        ? "Direct-call output logs are kept for recent calls in this RAMCA session only."
+                        : "Choose Read output to page through the log.");
                 });
                 break;
             }
-            case SessionRecord s:
+            case SessionRecord session:
             {
-                RichWriter.Show(box,"session:"+s.Id+s.ToolCallCount+s.Status,x=>{
-                    x.Title(AgentName(s.Id)).Subtitle(Fmt.Humanize(s.Status));
-                    x.Section("Details").Field("Calls",s.ToolCallCount.ToString()).Field("Errors",s.ErrorCount.ToString(),s.ErrorCount>0?Theme.ErrorText:null)
-                        .Field("Created",Fmt.Stamp(s.CreatedAtUtc)).Field("Updated",Fmt.Stamp(s.UpdatedAtUtc)).Field("Workspace",s.Workspace).Field("Session ID",s.Id);
-                    if(!string.IsNullOrWhiteSpace(s.SteeringNote))x.Section("Steering note").Line(s.SteeringNote);
+                RichWriter.Show(box, "session:" + session.Id + session.ToolCallCount + session.Status, writer =>
+                {
+                    writer.Title(AgentName(session.Id)).Subtitle(Fmt.Humanize(session.Status));
+                    writer.Section("Details")
+                        .Field("Calls", session.ToolCallCount.ToString())
+                        .Field("Errors", session.ErrorCount.ToString(), session.ErrorCount > 0 ? Theme.ErrorText : null)
+                        .Field("Created", Fmt.Stamp(session.CreatedAtUtc))
+                        .Field("Updated", Fmt.Stamp(session.UpdatedAtUtc))
+                        .Field("Workspace", session.Workspace)
+                        .Field("Session ID", session.Id);
+                    if (!string.IsNullOrWhiteSpace(session.SteeringNote))
+                    {
+                        writer.Section("Steering note").Line(session.SteeringNote);
+                    }
                 });
                 break;
             }
-            case GitCheckpointRecord g:
+            case GitCheckpointRecord checkpoint:
             {
-                RichWriter.Show(box,"git:"+g.Id,x=>{
-                    x.Title("Checkpoint · "+g.Label).Subtitle(g.Branch+" @ "+Fmt.Short(g.CommitSha),Theme.InfoText);
-                    x.Section("Details").Field("Commit",g.CommitSha).Field("Branch",g.Branch).Field("When",Fmt.Stamp(g.CreatedAtUtc)).Field("By",AgentName(g.SessionId)).Field("Workspace",g.Workspace);
+                RichWriter.Show(box, "git:" + checkpoint.Id, writer =>
+                {
+                    writer.Title("Checkpoint · " + checkpoint.Label).Subtitle(checkpoint.Branch + " @ " + Fmt.Short(checkpoint.CommitSha), Theme.InfoText);
+                    writer.Section("Details")
+                        .Field("Commit", checkpoint.CommitSha)
+                        .Field("Branch", checkpoint.Branch)
+                        .Field("When", Fmt.Stamp(checkpoint.CreatedAtUtc))
+                        .Field("By", AgentName(checkpoint.SessionId))
+                        .Field("Workspace", checkpoint.Workspace);
                 });
                 break;
             }
-            case BoardEvent e:
+            case BoardEvent boardEvent:
             {
-                var (label,tone,_)=Fmt.EventKind(e.Kind);
-                RichWriter.Show(box,"ev:"+e.Sequence,x=>{
-                    x.Title(AgentName(e.Author)+" → "+(e.Target is null?"everyone":AgentName(e.Target)),AgentColors.For(e.Author)).Subtitle(label+"  ·  "+Fmt.Stamp(e.CreatedAt),Theme.ToneText(tone));
-                    x.Section("Message").Line(e.Body);
-                    x.Gap().Note("Double-click on Home or open Chat to reply.");
+                var (label, tone, _) = Fmt.EventKind(boardEvent.Kind);
+                RichWriter.Show(box, "ev:" + boardEvent.Sequence, writer =>
+                {
+                    var target = boardEvent.Target is null ? "everyone" : AgentName(boardEvent.Target);
+                    writer.Title(AgentName(boardEvent.Author) + " → " + target, AgentColors.For(boardEvent.Author))
+                        .Subtitle(label + "  ·  " + Fmt.Stamp(boardEvent.CreatedAt), Theme.ToneText(tone));
+                    writer.Section("Message").Line(boardEvent.Body);
+                    writer.Gap().Note("Double-click on Home or open Chat to reply.");
                 });
                 break;
             }
-            case EditJournalRecord ed:
+            case EditJournalRecord edit:
             {
-                var (verb,_,tone)=Fmt.EditOperation(ed.Operation);
-                RichWriter.Show(box,"ed:"+ed.EditId+ed.Reverted,x=>{
-                    x.Title(ed.RelativePath).Subtitle(AgentName(ed.SessionId)+" "+verb+" this file  ·  "+Fmt.Stamp(ed.CreatedAtUtc),Theme.ToneText(tone));
-                    x.Section("Change").Field("Lines",$"+{ed.LinesAdded}  −{ed.LinesRemoved}").Field("State",ed.Reverted?"Reverted":"In effect").Field("Where",RelativeCandidate(ed.Workspace)).Field("Edit ID",ed.EditId);
-                    x.Gap().Note("Open Changes to inspect the diff or undo it safely.");
+                var (verb, _, tone) = Fmt.EditOperation(edit.Operation);
+                RichWriter.Show(box, "ed:" + edit.EditId + edit.Reverted, writer =>
+                {
+                    writer.Title(edit.RelativePath).Subtitle(AgentName(edit.SessionId) + " " + verb + " this file  ·  " + Fmt.Stamp(edit.CreatedAtUtc), Theme.ToneText(tone));
+                    writer.Section("Change")
+                        .Field("Lines", $"+{edit.LinesAdded}  −{edit.LinesRemoved}")
+                        .Field("State", edit.Reverted ? "Reverted" : "In effect")
+                        .Field("Where", RelativeCandidate(edit.Workspace))
+                        .Field("Edit ID", edit.EditId);
+                    writer.Gap().Note("Open Changes to inspect the diff or undo it safely.");
                 });
                 break;
             }
-            case BoardTask t:
+            case BoardTask task:
             {
-                var (label,tone)=Fmt.TaskStatus(t.Status);
-                RichWriter.Show(box,"task:"+t.Id+t.Revision,x=>{
-                    x.Title(t.Title).Subtitle(label+"  ·  revision "+t.Revision,Theme.ToneText(tone));
-                    x.Section("Details").Line(string.IsNullOrWhiteSpace(t.Details)?"No details.":t.Details);
-                    x.Section("Assignment").Field("Owner",t.OwnerId is null?"Unassigned":AgentName(t.OwnerId)).Field("Evidence",t.Evidence);
+                var (label, tone) = Fmt.TaskStatus(task.Status);
+                RichWriter.Show(box, "task:" + task.Id + task.Revision, writer =>
+                {
+                    writer.Title(task.Title).Subtitle(label + "  ·  revision " + task.Revision, Theme.ToneText(tone));
+                    writer.Section("Details").Line(string.IsNullOrWhiteSpace(task.Details) ? "No details." : task.Details);
+                    writer.Section("Assignment")
+                        .Field("Owner", task.OwnerId is null ? "Unassigned" : AgentName(task.OwnerId))
+                        .Field("Evidence", task.Evidence);
                 });
                 break;
             }
-            case AgentCandidate cand:
+            case AgentCandidate candidate:
             {
-                var (label,tone)=Fmt.CandidateState(cand.State);
-                RichWriter.Show(box,"cand:"+cand.Id+cand.State,x=>{
-                    x.Title(cand.Title).Subtitle(cand.Username+"  ·  "+label,Theme.ToneText(tone));
-                    x.Section("Commits").Field("Base",cand.BaseCommit).Field("Submitted",cand.SubmittedCommit??"Not submitted");
-                    x.Section("Reported evidence").Line(cand.Evidence??"None");
+                var (label, tone) = Fmt.CandidateState(candidate.State);
+                RichWriter.Show(box, "cand:" + candidate.Id + candidate.State, writer =>
+                {
+                    writer.Title(candidate.Title).Subtitle(candidate.Username + "  ·  " + label, Theme.ToneText(tone));
+                    writer.Section("Commits")
+                        .Field("Base", candidate.BaseCommit)
+                        .Field("Submitted", candidate.SubmittedCommit ?? "Not submitted");
+                    writer.Section("Reported evidence").Line(candidate.Evidence ?? "None");
                 });
                 break;
             }
             default:
-                RichWriter.Show(box,"none",x=>x.Title("Nothing selected").Note("Select a row to see its details. Double-click a job or call to read its output."));
+                RichWriter.Show(box, "none", writer => writer.Title("Nothing selected").Note("Select a row to see its details. Double-click a job or call to read its output."));
                 break;
         }
     }
+
     private void UpdateJobActions()
     {
-        var item=ActivitySelection();
-        if(cancelJobButton is not null)cancelJobButton.BlockedReason=item is JobRecord {Status:"running" or "queued"}?null:"Select a running or queued job.";
-        if(logMoreButton is not null)logMoreButton.BlockedReason=selectedLog is null?"Read an output first.":logHasMore?null:"End of the log reached.";
-        if(readOutputButton is not null)readOutputButton.BlockedReason=LogIdFor(item) is not null?null:item is null?"Select a job or tool call.":
-            "No execution log is available for this item. Direct-call logs are kept for recent calls in this RAMCA session.";
+        var item = ActivitySelection();
+        if (cancelJobButton is not null)
+        {
+            var canCancel = item is JobRecord { Status: "running" or "queued" };
+            cancelJobButton.BlockedReason = canCancel ? null : "Select a running or queued job.";
+        }
+
+        if (logMoreButton is not null)
+        {
+            if (selectedLog is null) logMoreButton.BlockedReason = "Read an output first.";
+            else if (logHasMore) logMoreButton.BlockedReason = null;
+            else logMoreButton.BlockedReason = "End of the log reached.";
+        }
+
+        if (readOutputButton is not null)
+        {
+            if (LogIdFor(item) is not null) readOutputButton.BlockedReason = null;
+            else if (item is null) readOutputButton.BlockedReason = "Select a job or tool call.";
+            else readOutputButton.BlockedReason = "No execution log is available for this item. Direct-call logs are kept for recent calls in this RAMCA session.";
+        }
     }
-    private Task<bool> CancelJob()=>RunAction(async()=>{
-        if(ActivitySelection() is not JobRecord j)throw new InvalidOperationException("Select a job.");
-        bool sent=await Task.Run(()=>Host.Jobs.CancelJob(j.Id));
-        Notify(sent?"Cancellation requested. Waiting for the real terminal state.":"The job is no longer active.",sent?Tone.Warning:Tone.Muted);
+
+    private Task<bool> CancelJob() => RunAction(async () =>
+    {
+        if (ActivitySelection() is not JobRecord job) throw new InvalidOperationException("Select a job.");
+        var sent = await Task.Run(() => Host.Jobs.CancelJob(job.Id));
+        Notify(sent ? "Cancellation requested. Waiting for the real terminal state." : "The job is no longer active.", sent ? Tone.Warning : Tone.Muted);
     });
-    private Task<bool> ReadJobLog()=>RunAction(async()=>{
-        var id=LogIdFor(ActivitySelection())??throw new InvalidOperationException("No execution log is available for this selection. Direct-call log references are retained for recent calls in the current host lifetime.");
-        selectedLog=id;logNextLine=1;await LoadLogPage();
+
+    private Task<bool> ReadJobLog() => RunAction(async () =>
+    {
+        var logId = LogIdFor(ActivitySelection())
+            ?? throw new InvalidOperationException("No execution log is available for this selection. Direct-call log references are retained for recent calls in the current host lifetime.");
+        selectedLog = logId;
+        logNextLine = 1;
+        await LoadLogPage();
     });
-    private Task<bool> NextLog()=>RunAction(LoadLogPage);
+
+    private Task<bool> NextLog() => RunAction(LoadLogPage);
+
     private async Task LoadLogPage()
     {
-        var id=selectedLog??throw new InvalidOperationException("No selected log.");
-        var data=await Task.Run(()=>Host.Logs.ReadRange(id,logNextLine,150));
-        if(selectedLog!=id||activityDetails is null)return;
-        RichWriter.Show(activityDetails,"log:"+id+":"+data.StartLine,x=>x.Title("Output log").Subtitle($"{id}  ·  lines {data.StartLine}–{data.EndLine} of {data.TotalLines}").Gap().Code(data.Content));
-        logNextLine=data.EndLine+1;logHasMore=data.HasMore;UpdateJobActions();
+        var logId = selectedLog ?? throw new InvalidOperationException("No selected log.");
+        var data = await Task.Run(() => Host.Logs.ReadRange(logId, logNextLine, 150));
+        if (selectedLog != logId || activityDetails is null) return;
+
+        RichWriter.Show(activityDetails, "log:" + logId + ":" + data.StartLine, writer =>
+        {
+            writer.Title("Output log")
+                .Subtitle($"{logId}  ·  lines {data.StartLine}–{data.EndLine} of {data.TotalLines}")
+                .Gap()
+                .Code(data.Content);
+        });
+
+        logNextLine = data.EndLine + 1;
+        logHasMore = data.HasMore;
+        UpdateJobActions();
     }
+
     private async Task NewSession()
     {
-        if(!Dialogs.Confirm(this,"Start a fresh local session?","Changes the default local session for subsequent desktop and owner calls. Named agent identities and existing jobs stay separate.","Start session"))return;
-        await RunAction(async()=>{
-            var ws=RequireWorkspace();
-            var s=await Task.Run(()=>Host.Database.CreateAndActivateSession(ws));
-            Notify("Started local session "+s.Id,Tone.Success);
+        if (!Dialogs.Confirm(this, "Start a fresh local session?", "Changes the default local session for subsequent desktop and owner calls. Named agent identities and existing jobs stay separate.", "Start session")) return;
+        await RunAction(async () =>
+        {
+            var workspace = RequireWorkspace();
+            var session = await Task.Run(() => Host.Database.CreateAndActivateSession(workspace));
+            Notify("Started local session " + session.Id, Tone.Success);
         });
     }
+
     private async Task SteeringNote()
     {
-        if(host is null)return;
-        var id=Host.Database.ActiveSessionId;
-        var s=await Task.Run(()=>Host.Database.GetSession(id));
-        var note=Dialogs.Ask(this,"Local session steering","Instructions for the current local engineering session (leave empty to clear)",s?.SteeringNote??"",2000,true,allowEmpty:true);
-        if(note is null)return;
-        await RunAction(async()=>{
-            if(Host.Database.ActiveSessionId!=id)throw new InvalidOperationException("The active session changed; reopen the note.");
-            await Task.Run(()=>Host.Database.SetSteeringNote(note,id));
-            Notify("Steering note saved.",Tone.Success);
+        if (host is null) return;
+        var sessionId = Host.Database.ActiveSessionId;
+        var session = await Task.Run(() => Host.Database.GetSession(sessionId));
+        var note = Dialogs.Ask(this, "Local session steering", "Instructions for the current local engineering session (leave empty to clear)", session?.SteeringNote ?? "", 2000, true, allowEmpty: true);
+        if (note is null) return;
+
+        await RunAction(async () =>
+        {
+            if (Host.Database.ActiveSessionId != sessionId) throw new InvalidOperationException("The active session changed; reopen the note.");
+            await Task.Run(() => Host.Database.SetSteeringNote(note, sessionId));
+            Notify("Steering note saved.", Tone.Success);
         });
     }
 
-    // ───────────── Settings ─────────────
-    private Label? setEndpoint,setPublic,setTunnel,setHome,setAppearance;
+    // Settings
+    private Label? setEndpoint, setPublic, setTunnel, setHome, setAppearance;
     private FlowLayoutPanel? setPolicy;
-    private string setPolicySignature="";
-    private readonly Dictionary<string,Label> settingsValues=new();
-    private readonly Dictionary<string,RamcaButton> themeButtons=new();
-    private static readonly (string Id,string Name)[] ThemePresets=[("graphite","Graphite Blue"),("violet","Deep Violet"),("mono","Slate Mono"),("light","Light")];
-    private static TableLayoutPanel KeyValues(out Func<string,Label> add)
+    private string setPolicySignature = "";
+    private readonly Dictionary<string, Label> settingsValues = new();
+    private readonly Dictionary<string, RamcaButton> themeButtons = new();
+    private static readonly (string Id, string Name)[] ThemePresets = [("graphite", "Graphite Blue"), ("violet", "Deep Violet"), ("mono", "Slate Mono"), ("light", "Light")];
+
+    private static TableLayoutPanel KeyValues(out Func<string, Label> add)
     {
-        var t=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,BackColor=Theme.Panel,Margin=Padding.Empty,Padding=new Padding(0,4,0,0)};
-        t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,140));t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        add=key=>{
-            var row=t.RowCount;t.RowCount=row+1;t.RowStyles.Add(new RowStyle(SizeType.Absolute,28));
-            t.Controls.Add(Theme.Label(key,true,Theme.Small),0,row);
-            var value=Theme.Label("—",false,Theme.Body);value.AutoSize=false;value.AutoEllipsis=true;value.Dock=DockStyle.Fill;
-            t.Controls.Add(value,1,row);return value;
+        var table = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            BackColor = Theme.Panel,
+            Margin = Padding.Empty,
+            Padding = new Padding(0, 4, 0, 0)
         };
-        return t;
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+        add = key =>
+        {
+            var row = table.RowCount;
+            table.RowCount = row + 1;
+            table.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+            table.Controls.Add(Theme.Label(key, true, Theme.Small), 0, row);
+
+            var value = Theme.Label("—", false, Theme.Body);
+            value.AutoSize = false;
+            value.AutoEllipsis = true;
+            value.Dock = DockStyle.Fill;
+            table.Controls.Add(value, 1, row);
+            return value;
+        };
+        return table;
     }
+
     private Control CreateSettings()
     {
-        var flow=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoScroll=true,FlowDirection=FlowDirection.LeftToRight,WrapContents=true,BackColor=Theme.Base,Padding=new Padding(0,4,0,0)};
-        Card Make(string title,string subtitle,string icon,int height){var c=new Card(title,subtitle,icon){Size=new Size(460,height)};flow.Controls.Add(c);return c;}
-
-        var connection=Make("Connection","How agents reach this RAMCA host","connect",236);
-        var connectionRows=KeyValues(out var addConnection);
-        setEndpoint=addConnection("Local listener");setPublic=addConnection("Public invitations");setTunnel=addConnection("Private tunnel");setHome=addConnection("Portable home");
-        connection.Body.Controls.Add(connectionRows);
-        connection.Actions.Controls.Add(Theme.Button("Connections…",OpenConnections,"connect",ButtonKind.Primary,"Invitations, local MCP, private tunnel and keys (Ctrl+Shift+K)"));
-
-        var autonomy=Make("Host autonomy","Owner ceiling for every agent and transport","shield",236);
-        setPolicy=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true,BackColor=Theme.Panel,Padding=new Padding(0,6,0,0)};
-        autonomy.Body.Controls.Add(setPolicy);
-        autonomy.Actions.Controls.Add(Theme.Button("Edit…",()=>_=EditAutonomy(),"settings",ButtonKind.Secondary,"Change what any agent may do on this host"));
-
-        var look=Make("Appearance","Saved now and applied on the next launch — active work is never restarted","settings",190);
-        var swatches=new FlowLayoutPanel{Dock=DockStyle.Top,Height=46,WrapContents=false,BackColor=Theme.Panel,Padding=new Padding(0,6,0,0)};
-        foreach(var (id,name) in ThemePresets)
+        var flow = new FlowLayoutPanel
         {
-            var themeId=id;var b=Theme.Button(name,()=>_=SaveTheme(themeId),"",ButtonKind.Secondary,"Use the "+name+" preset after the next launch");
-            themeButtons[id]=b;swatches.Controls.Add(b);
+            Dock = DockStyle.Fill,
+            AutoScroll = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            BackColor = Theme.Base,
+            Padding = new Padding(0, 4, 0, 0)
+        };
+
+        Card Make(string title, string subtitle, string icon, int height)
+        {
+            var card = new Card(title, subtitle, icon) { Size = new Size(460, height) };
+            flow.Controls.Add(card);
+            return card;
         }
-        setAppearance=Theme.Label("",true,Theme.Small);setAppearance.Dock=DockStyle.Top;setAppearance.AutoSize=false;setAppearance.Height=40;
-        look.Body.Controls.Add(setAppearance);look.Body.Controls.Add(swatches);
 
-        var resources=Make("Listener & resources","Limits are staged and applied on the next launch","activity",236);
-        var resourceRows=KeyValues(out var addResource);
-        settingsValues["port"]=addResource("Listener port");settingsValues["jobs"]=addResource("Concurrent jobs");
-        settingsValues["reads"]=addResource("Parallel reads");settingsValues["retention"]=addResource("Log retention");settingsValues["pending"]=addResource("Pending changes");
-        resources.Body.Controls.Add(resourceRows);
-        resources.Actions.Controls.Add(Theme.Button("Edit…",()=>_=EditRestartSettings(),"settings",ButtonKind.Secondary,"Stage listener and resource limits for the next launch"));
+        var connection = Make("Connection", "How agents reach this RAMCA host", "connect", 236);
+        var connectionRows = KeyValues(out var addConnection);
+        setEndpoint = addConnection("Local listener");
+        setPublic = addConnection("Public invitations");
+        setTunnel = addConnection("Private tunnel");
+        setHome = addConnection("Portable home");
+        connection.Body.Controls.Add(connectionRows);
+        connection.Actions.Controls.Add(Theme.Button("Connections…", OpenConnections, "connect", ButtonKind.Primary, "Invitations, local MCP, private tunnel and keys (Ctrl+Shift+K)"));
 
-        var tools=Make("Diagnostics & tools","Checks and handy shortcuts","terminal",190);
-        var buttons=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true,BackColor=Theme.Panel,Padding=new Padding(0,6,0,0)};
-        foreach(var b in new Control[]
+        var autonomy = Make("Host autonomy", "Owner ceiling for every agent and transport", "shield", 236);
+        setPolicy = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, BackColor = Theme.Panel, Padding = new Padding(0, 6, 0, 0) };
+        autonomy.Body.Controls.Add(setPolicy);
+        autonomy.Actions.Controls.Add(Theme.Button("Edit…", () => _ = EditAutonomy(), "settings", ButtonKind.Secondary, "Change what any agent may do on this host"));
+
+        var look = Make("Appearance", "Saved now and applied on the next launch — active work is never restarted", "settings", 190);
+        var swatches = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, WrapContents = false, BackColor = Theme.Panel, Padding = new Padding(0, 6, 0, 0) };
+        foreach (var (themeId, themeName) in ThemePresets)
         {
-            Theme.Button("Run diagnostics",ShowDiagnostics,"activity",ButtonKind.Secondary,"Detect development tools and check the connection"),
-            Theme.Button("Copy tool catalog",CopyCatalog,"copy",ButtonKind.Ghost,"Copy the live list of tools (no credentials)"),
-            Theme.Button("Copy config path",()=>{Clipboard.SetText(paths.ConfigFile);Notify("Config path copied.",Tone.Success);},"copy",ButtonKind.Ghost,paths.ConfigFile),
-            Theme.Button("Open portable folder",OpenPortableFolder,"folder",ButtonKind.Ghost,"Open RAMCA's portable home in Explorer"),
-            Theme.Button("Keyboard shortcuts",ShowShortcuts,"help",ButtonKind.Ghost,"Every shortcut in one place (F1)"),
-        }){b.Margin=new Padding(0,0,6,6);buttons.Controls.Add(b);}
+            var button = Theme.Button(themeName, () => _ = SaveTheme(themeId), "", ButtonKind.Secondary, "Use the " + themeName + " preset after the next launch");
+            themeButtons[themeId] = button;
+            swatches.Controls.Add(button);
+        }
+
+        setAppearance = Theme.Label("", true, Theme.Small);
+        setAppearance.Dock = DockStyle.Top;
+        setAppearance.AutoSize = false;
+        setAppearance.Height = 40;
+        look.Body.Controls.Add(setAppearance);
+        look.Body.Controls.Add(swatches);
+
+        var resources = Make("Listener & resources", "Limits are staged and applied on the next launch", "activity", 236);
+        var resourceRows = KeyValues(out var addResource);
+        settingsValues["port"] = addResource("Listener port");
+        settingsValues["jobs"] = addResource("Concurrent jobs");
+        settingsValues["reads"] = addResource("Parallel reads");
+        settingsValues["retention"] = addResource("Log retention");
+        settingsValues["pending"] = addResource("Pending changes");
+        resources.Body.Controls.Add(resourceRows);
+        resources.Actions.Controls.Add(Theme.Button("Edit…", () => _ = EditRestartSettings(), "settings", ButtonKind.Secondary, "Stage listener and resource limits for the next launch"));
+
+        var tools = Make("Diagnostics & tools", "Checks and handy shortcuts", "terminal", 190);
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, BackColor = Theme.Panel, Padding = new Padding(0, 6, 0, 0) };
+        foreach (var button in new Control[]
+        {
+            Theme.Button("Run diagnostics", ShowDiagnostics, "activity", ButtonKind.Secondary, "Detect development tools and check the connection"),
+            Theme.Button("Copy tool catalog", CopyCatalog, "copy", ButtonKind.Ghost, "Copy the live list of tools (no credentials)"),
+            Theme.Button("Copy config path", () => { Clipboard.SetText(paths.ConfigFile); Notify("Config path copied.", Tone.Success); }, "copy", ButtonKind.Ghost, paths.ConfigFile),
+            Theme.Button("Open portable folder", OpenPortableFolder, "folder", ButtonKind.Ghost, "Open RAMCA's portable home in Explorer"),
+            Theme.Button("Keyboard shortcuts", ShowShortcuts, "help", ButtonKind.Ghost, "Every shortcut in one place (F1)"),
+        })
+        {
+            button.Margin = new Padding(0, 0, 6, 6);
+            buttons.Controls.Add(button);
+        }
         tools.Body.Controls.Add(buttons);
 
-        return Page("Settings","Owner configuration and real capabilities. No hidden account, telemetry or background service.",flow);
+        void FitSettings()
+        {
+            int available = Math.Max(200, flow.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 18);
+            int columns = available >= Theme.Dpi(880) ? 2 : 1;
+            int width = Math.Min(Theme.Dpi(700), available / columns - 10);
+            foreach (Control card in flow.Controls)
+                if (card.Width != width) card.Width = width;
+        }
+        flow.SizeChanged += (_, _) => FitSettings();
+        FitSettings();
+        return Page("Settings", "Connections, permissions and preferences.", flow);
     }
+
     private void UpdateSettings()
     {
-        if(setEndpoint is null||setPublic is null||setTunnel is null||setHome is null||setAppearance is null||setPolicy is null)return;
-        var c=Host.Config;
-        setEndpoint.Text=Host.BoundLocalUrl;
-        var keys=Host.Universal.ActiveSessionCount;
-        setPublic.Text=keys==0?"None active":Fmt.Plural(keys,"active key");setPublic.ForeColor=keys==0?Theme.Text:Theme.InfoText;
-        setTunnel.Text=Host.Tunnel.IsRunning?"Running":LocalIdeBridge.Execution.ChatGptTunnelSetup.IsConfigured(paths)?"Configured · stopped":"Not configured";
-        setTunnel.ForeColor=Host.Tunnel.IsRunning?Theme.SuccessText:Theme.Text;
-        setHome.Text=paths.RootDir;
-        settingsValues["port"].Text=c.Connection.Port==0?"Automatic":c.Connection.Port.ToString();
-        settingsValues["jobs"].Text=c.Resources.MaxConcurrentJobs.ToString();
-        settingsValues["reads"].Text=c.Resources.MaxParallelReadSteps.ToString();
-        settingsValues["retention"].Text=$"{c.Retention.MaxLogAgeDays} days · max {c.Retention.MaxSingleLogBytes/1048576.0:0.#} MiB per log";
-        var pending=RestartPreferences.Load(paths) is not null;
-        settingsValues["pending"].Text=pending?"Staged — applies on next launch":"None";settingsValues["pending"].ForeColor=pending?Theme.WarningText:Theme.Text;
-        var a=c.Autonomy;
-        var flags=new (string Label,bool On,string Tip)[]
+        if (setEndpoint is null || setPublic is null || setTunnel is null || setHome is null || setAppearance is null || setPolicy is null) return;
+        var config = Host.Config;
+
+        setEndpoint.Text = Host.BoundLocalUrl;
+
+        var activeKeys = Host.Universal.ActiveSessionCount;
+        if (activeKeys == 0) setPublic.Text = "None active";
+        else setPublic.Text = Fmt.Plural(activeKeys, "active key");
+        setPublic.ForeColor = activeKeys == 0 ? Theme.Text : Theme.InfoText;
+
+        if (Host.Tunnel.IsRunning) setTunnel.Text = "Running";
+        else if (LocalIdeBridge.Execution.ChatGptTunnelSetup.IsConfigured(paths)) setTunnel.Text = "Configured · stopped";
+        else setTunnel.Text = "Not configured";
+        setTunnel.ForeColor = Host.Tunnel.IsRunning ? Theme.SuccessText : Theme.Text;
+
+        setHome.Text = paths.RootDir;
+        settingsValues["port"].Text = config.Connection.Port == 0 ? "Automatic" : config.Connection.Port.ToString();
+        settingsValues["jobs"].Text = config.Resources.MaxConcurrentJobs.ToString();
+        settingsValues["reads"].Text = config.Resources.MaxParallelReadSteps.ToString();
+        settingsValues["retention"].Text = $"{config.Retention.MaxLogAgeDays} days · max {config.Retention.MaxSingleLogBytes / 1048576.0:0.#} MiB per log";
+
+        var pending = RestartPreferences.Load(paths) is not null;
+        settingsValues["pending"].Text = pending ? "Staged — applies on next launch" : "None";
+        settingsValues["pending"].ForeColor = pending ? Theme.WarningText : Theme.Text;
+
+        var autonomy = config.Autonomy;
+        var flags = new (string Label, bool On, string Tip)[]
         {
-            ("File writes",a.AllowFileWrites,"Create and change files"),("Deletes",a.AllowFileDeletes,"Delete files"),
-            ("Commands",a.AllowCommands,"Run approved developer executables"),("Shell scripts",a.AllowShellScripts,"Run PowerShell scripts"),
-            ("Dependencies",a.AllowDependencyInstall,"Install packages"),("Git commits",a.AllowGitCommits,"Create commits"),
-            ("Git push",a.GitPushPolicy=="allow","Push to remotes"),("Worktrees",a.AllowGitWorktrees,"Ordinary Git worktrees"),
-            ("Branch changes",a.AllowGitBranchChanges,"Switch or create branches"),("Portable temp",a.RedirectChildTempToPortable,"Redirect child temp files into the portable home"),
+            ("File writes", autonomy.AllowFileWrites, "Create and change files"),
+            ("Deletes", autonomy.AllowFileDeletes, "Delete files"),
+            ("Commands", autonomy.AllowCommands, "Run approved developer executables"),
+            ("Shell scripts", autonomy.AllowShellScripts, "Run PowerShell scripts"),
+            ("Dependencies", autonomy.AllowDependencyInstall, "Install packages"),
+            ("Git commits", autonomy.AllowGitCommits, "Create commits"),
+            ("Git push", autonomy.GitPushPolicy == "allow", "Push to remotes"),
+            ("Worktrees", autonomy.AllowGitWorktrees, "Ordinary Git worktrees"),
+            ("Branch changes", autonomy.AllowGitBranchChanges, "Switch or create branches"),
+            ("Portable temp", autonomy.RedirectChildTempToPortable, "Redirect child temp files into the portable home"),
         };
-        var sig=string.Join(",",flags.Select(f=>f.On));
-        if(sig!=setPolicySignature)
+
+        var signature = string.Join(",", flags.Select(flag => flag.On));
+        if (signature != setPolicySignature)
         {
-            setPolicySignature=sig;
-            foreach(Control x in setPolicy.Controls.Cast<Control>().ToArray())x.Dispose();
+            setPolicySignature = signature;
+            foreach (Control control in setPolicy.Controls.Cast<Control>().ToArray())
+            {
+                control.Dispose();
+            }
             setPolicy.Controls.Clear();
-            foreach(var f in flags){var p=new Pill(f.Label,f.On?Tone.Success:Tone.Danger,true);Theme.Tip(p,f.Tip+(f.On?" — allowed":" — blocked"));setPolicy.Controls.Add(p);}
+            foreach (var flag in flags)
+            {
+                var pill = new Pill(flag.Label, flag.On ? Tone.Success : Tone.Danger, true);
+                Theme.Tip(pill, flag.Tip + (flag.On ? " — allowed" : " — blocked"));
+                setPolicy.Controls.Add(pill);
+            }
         }
-        string Name(string? id)=>ThemePresets.FirstOrDefault(t=>t.Id==id).Name??"Graphite Blue";
-        var saved=string.IsNullOrEmpty(c.DesktopTheme)?"graphite":c.DesktopTheme;
-        setAppearance.Text=$"Active: {Name(Theme.Preset)}   ·   Saved for next launch: {Name(saved)}";
-        foreach(var (id,b) in themeButtons){var selected=id==saved;if(b.Selected!=selected){b.Selected=selected;b.Invalidate();}}
+
+        string ThemeName(string? id) => ThemePresets.FirstOrDefault(preset => preset.Id == id).Name ?? "Graphite Blue";
+        var saved = string.IsNullOrEmpty(config.DesktopTheme) ? "graphite" : config.DesktopTheme;
+        setAppearance.Text = $"Active: {ThemeName(Theme.Preset)}   ·   Saved for next launch: {ThemeName(saved)}";
+
+        foreach (var (themeId, button) in themeButtons)
+        {
+            var selected = themeId == saved;
+            if (button.Selected == selected) continue;
+            button.Selected = selected;
+            button.Invalidate();
+        }
     }
+
     private async Task SaveTheme(string id)
     {
-        await RunAction(async()=>{
-            await Task.Run(()=>Host.Config.SaveSupervisorDesktopTheme(paths,id));
-            Notify("Theme saved. It is applied the next time RAMCA starts.",Tone.Success);
+        await RunAction(async () =>
+        {
+            await Task.Run(() => Host.Config.SaveSupervisorDesktopTheme(paths, id));
+            Notify("Theme saved. It is applied the next time RAMCA starts.", Tone.Success);
         });
     }
+
     private void OpenPortableFolder()
     {
-        try{Process.Start(new ProcessStartInfo("explorer.exe","\""+paths.RootDir+"\""){UseShellExecute=true});}
-        catch(Exception ex){SetStatus(ex.Message,true);}
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", "\"" + paths.RootDir + "\"") { UseShellExecute = true });
+        }
+        catch (Exception error)
+        {
+            SetStatus(error.Message, true);
+        }
     }
+
     private async Task EditRestartSettings()
     {
-        var pending=RestartPreferences.Load(paths);
-        using var dlg=new RestartSettingsDialog(pending??RestartPreferences.From(Host.Config),pending is not null);
-        if(dlg.ShowDialog(this)!=DialogResult.OK)return;
-        await RunAction(async()=>{
-            await Task.Run(()=>{if(dlg.Discard)RestartPreferences.Clear(paths);else dlg.Result.Save(paths);});
-            Notify(dlg.Discard?"Pending settings discarded.":"Settings saved for the next launch. The running host is unchanged.",Tone.Success);
+        var pending = RestartPreferences.Load(paths);
+        using var dialog = new RestartSettingsDialog(pending ?? RestartPreferences.From(Host.Config), pending is not null);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        await RunAction(async () =>
+        {
+            await Task.Run(() =>
+            {
+                if (dialog.Discard) RestartPreferences.Clear(paths);
+                else dialog.Result.Save(paths);
+            });
+            Notify(dialog.Discard ? "Pending settings discarded." : "Settings saved for the next launch. The running host is unchanged.", Tone.Success);
         });
     }
+
     private async Task EditAutonomy()
     {
-        using var dlg=new AutonomyDialog(Host.Config.Autonomy);
-        if(dlg.ShowDialog(this)!=DialogResult.OK)return;
-        await RunAction(async()=>{
-            await Task.Run(()=>Host.Config.SaveSupervisorAutonomy(paths,dlg.Result));
-            Notify("Host policy saved. New calls use the updated ceiling; running calls may finish.",Tone.Success);
+        using var dialog = new AutonomyDialog(Host.Config.Autonomy);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        await RunAction(async () =>
+        {
+            await Task.Run(() => Host.Config.SaveSupervisorAutonomy(paths, dialog.Result));
+            Notify("Host policy saved. New calls use the updated ceiling; running calls may finish.", Tone.Success);
         });
     }
+
     private void CopyCatalog()
     {
-        if(host is null)return;
-        Clipboard.SetText(string.Join("\n",Host.Registry.All.Select(t=>t.Name+" · "+t.Description)));
-        Notify("Live tool catalog copied (no credentials).",Tone.Success);
+        if (host is null) return;
+        Clipboard.SetText(string.Join("\n", Host.Registry.All.Select(tool => tool.Name + " · " + tool.Description)));
+        Notify("Live tool catalog copied (no credentials).", Tone.Success);
     }
 }

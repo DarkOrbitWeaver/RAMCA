@@ -65,11 +65,22 @@ internal sealed partial class MainWindow:Form
         ("Settings","settings","MANAGE","Ctrl+,","Connection, autonomy, appearance and resources"),
     ];
 
+    private static bool SecondaryPage(string name) => name is "Candidates" or "Console" or "Workspaces";
+    private static string PageLabel(string name) => name switch
+    {
+        "Home" => "Overview", "Team" => "Agents", "Candidates" => "Proposed changes",
+        "Workspaces" => "Projects", _ => name
+    };
+    private static string ParentPage(string name) => name switch
+    {
+        "Candidates" => "Changes", "Console" => "Activity", "Workspaces" => "Home", _ => name
+    };
+
     internal MainWindow(PortablePaths paths,bool smoke=false)
     {
         this.paths=paths;this.smoke=smoke;
         Text="RAMCA";BackColor=Theme.Base;ForeColor=Theme.Text;Font=Theme.Body;
-        AutoScaleMode=AutoScaleMode.Dpi;MinimumSize=new Size(1120,680);Size=new Size(1480,920);
+        AutoScaleMode=AutoScaleMode.Dpi;MinimumSize=new Size(1060,680);Size=new Size(1280,840);
         StartPosition=FormStartPosition.CenterScreen;KeyPreview=true;
         Theme.BlockedNotice=reason=>SetStatus(reason,Tone.Warning);
         shell=Theme.Rows(56,0,-1,28);Controls.Add(shell);Controls.Add(toast);
@@ -80,20 +91,20 @@ internal sealed partial class MainWindow:Form
         var left=Theme.Flow();
         var logo=new IconView("logo",Tone.Accent,24){Soft=false,Margin=new Padding(0,5,8,0)};left.Controls.Add(logo);
         var brand=Theme.Label("RAMCA",false,Theme.Title);brand.Margin=new Padding(0,6,18,0);left.Controls.Add(brand);
-        workspacePicker.Width=230;workspacePicker.Margin=new Padding(0,4,0,0);
+        workspacePicker.Width=190;workspacePicker.Margin=new Padding(0,4,0,0);
         Theme.Tip(workspacePicker,"Workspace you are viewing. Connected agents stay pinned to their own workspace.");left.Controls.Add(workspacePicker);
+        left.Controls.Add(Theme.IconButton("folder",()=>{if(host is not null)Navigate("Workspaces");},"Manage trusted projects"));
         var chevron=Theme.Label("›",true,Theme.Title);chevron.Margin=new Padding(8,4,8,0);left.Controls.Add(chevron);
-        roomPicker.Width=170;roomPicker.Margin=new Padding(0,4,4,0);
+        roomPicker.Width=132;roomPicker.Margin=new Padding(0,4,4,0);
         Theme.Tip(roomPicker,"Board room. Chat, tasks, team and pins belong to the selected room.");left.Controls.Add(roomPicker);
         newRoomButton=Theme.IconButton("plus",CreateRoom,"New room…");left.Controls.Add(newRoomButton);
         top.Controls.Add(left,0,0);
         var right=Theme.Flow();
         Theme.Tip(serverPill,"Listener state. Paused means new write operations are refused until you resume.");
-        right.Controls.Add(serverPill);right.Controls.Add(gitPill);right.Controls.Add(keysPill);keysPill.Visible=false;
-        paletteButton=Theme.Button("Search",OpenPalette,"search",ButtonKind.Secondary,"Command palette — jump to any page or action (Ctrl+K)");
-        paletteButton.Badge="Ctrl+K";paletteButton.BadgeTone=Tone.Muted;
+        right.Controls.Add(serverPill);right.Controls.Add(keysPill);keysPill.Visible=false;
+        paletteButton=Theme.IconButton("search",OpenPalette,"Find anything (Ctrl+K)",ButtonKind.Secondary);
         pauseButton=Theme.IconButton("pause",TogglePause,"Pause new write operations for every agent (Ctrl+Shift+P)",ButtonKind.Secondary);
-        inviteButton=InviteButton("Invite");
+        inviteButton=Theme.Button("Connect",OpenConnections,"invite",ButtonKind.Primary,"Connect an assistant or manage existing connections");
         right.Controls.Add(paletteButton);right.Controls.Add(pauseButton);right.Controls.Add(inviteButton);
         top.Controls.Add(right,1,0);header.Controls.Add(top);shell.Controls.Add(header,0,0);
 
@@ -111,7 +122,7 @@ internal sealed partial class MainWindow:Form
         sidebar.Padding=new Padding(10,10,10,8);
         var sidebarLayout=Theme.Rows(Theme.Auto,-1,40);
         string? group=null;
-        foreach(var item in NavItems)
+        foreach(var item in NavItems.Where(item=>!SecondaryPage(item.Name)))
         {
             if(item.Group!=group)
             {
@@ -119,7 +130,7 @@ internal sealed partial class MainWindow:Form
                 h.Margin=new Padding(8,navHeaders.Count==0?2:12,0,4);navHeaders.Add(h);navPanel.Controls.Add(h);
             }
             var name=item.Name;
-            var b=Theme.Button(name,()=>Navigate(name),item.Icon,ButtonKind.Ghost,item.Tip+"  ("+item.Key+")");
+            var b=Theme.Button(PageLabel(name),()=>Navigate(name),item.Icon,ButtonKind.Ghost,item.Tip+"  ("+item.Key+")");
             b.NavStyle=true;b.AutoSize=false;b.Size=new Size(190,34);b.Margin=new Padding(0,0,0,2);
             nav[name]=b;navPanel.Controls.Add(b);
         }
@@ -200,7 +211,7 @@ internal sealed partial class MainWindow:Form
             endpointLabel.Text=Host.BoundLocalUrl.TrimEnd('/')+"   ·   ";
             SetReady(true);SetStatus("Ready · "+Host.Registry.All.Count+" tools available",Tone.Success);
             timer.Start();await RefreshSnapshot();
-            if(snapshot.Workspace is null)Navigate("Workspaces");
+            if(snapshot.Workspace is null||!Directory.Exists(snapshot.Workspace))Navigate("Workspaces");
             else if(snapshot.Room is null)
             {
                 var ws=snapshot.Workspace;
@@ -338,15 +349,16 @@ internal sealed partial class MainWindow:Form
     {
         void Badge(string name,int count,Tone tone)
         {
-            var b=nav[name];var text=count>0?(count>99?"99+":count.ToString()):null;
+            if(!nav.TryGetValue(name,out var b))return;
+            var text=count>0?(count>99?"99+":count.ToString()):null;
             if(b.Badge!=text||b.BadgeTone!=tone){b.Badge=text;b.BadgeTone=tone;b.Dot=sidebarCompact&&text is not null?tone:null;b.Invalidate();}
         }
         Badge("Chat",primaryChat.UnreadTotal,Tone.Accent);
         int blocked=s.Tasks.Count(t=>t.Status=="blocked");
         Badge("Tasks",blocked>0?blocked:s.Tasks.Count(t=>t.Status is "open" or "in_progress"),blocked>0?Tone.Danger:Tone.Neutral);
-        Badge("Candidates",s.Candidates.Count(c=>c.State=="submitted"),Tone.Warning);
+        Badge("Changes",s.Candidates.Count(c=>c.State=="submitted"),Tone.Warning);
         var errors=RecentErrors(s);
-        Badge("Activity",errors>0?errors:s.Jobs.Count(j=>j.Status is "running" or "queued"),errors>0?Tone.Danger:Tone.Accent);
+        Badge("Activity",errors>0?errors:s.Jobs.Count(j=>j.Status is "running" or "queued")+(consoleTask is {IsCompleted:false}?1:0),errors>0?Tone.Danger:Tone.Accent);
         Badge("Team",s.Agents.Count(a=>Fmt.Presence(a.LastSeenAt).Tone==Tone.Success),Tone.Success);
         Badge("Console",consoleTask is {IsCompleted:false}?1:0,Tone.Accent);
     }
@@ -357,7 +369,7 @@ internal sealed partial class MainWindow:Form
         if(sig==sidebarSignature)return;sidebarSignature=sig;
         foreach(Control c in sidebarAgents.Controls.Cast<Control>().ToArray())c.Dispose();
         sidebarAgents.Controls.Clear();
-        if(sidebarCompact)return;
+        if(sidebarCompact||agents.Length==0)return;
         var header=Theme.Section("People");header.Margin=new Padding(8,10,0,4);sidebarAgents.Controls.Add(header);
         foreach(var a in agents.OrderByDescending(a=>a.Role=="coordinator").ThenBy(a=>a.Name,StringComparer.OrdinalIgnoreCase))
         {
@@ -367,11 +379,7 @@ internal sealed partial class MainWindow:Form
             b.AvatarId=a.Id;b.Dot=tone;b.AutoSize=false;b.Size=new Size(190,32);b.Margin=new Padding(0,0,0,2);
             sidebarAgents.Controls.Add(b);
         }
-        if(agents.Length==0)
-        {
-            var none=Theme.Label("No agents yet. Use Invite to bring an AI chat onto the board.",true,Theme.Small);
-            none.MaximumSize=new Size(180,0);none.Margin=new Padding(8,2,0,0);sidebarAgents.Controls.Add(none);
-        }
+
     }
     private void ToggleSidebar()
     {
@@ -397,8 +405,8 @@ internal sealed partial class MainWindow:Form
         foreach(Control c in content.Controls)c.Visible=false;
         if(!content.Controls.Contains(view)){view.Dock=DockStyle.Fill;content.Controls.Add(view);}
         view.Visible=true;view.BringToFront();content.ResumeLayout();
-        foreach(var (n,b) in nav){b.Selected=n==name;b.Invalidate();}
-        Text=name=="Home"?"RAMCA":"RAMCA — "+name;
+        foreach(var (n,b) in nav){b.Selected=n==ParentPage(name);b.Invalidate();}
+        Text=name=="Home"?"RAMCA":"RAMCA — "+PageLabel(name);
         UpdatePages();
         if(name=="Chat"&&host is not null){primaryChat.MarkRead();UpdateNavBadges(snapshot);}
     }
@@ -566,7 +574,7 @@ internal sealed partial class MainWindow:Form
         string? NeedWorkspace()=>snapshot.Workspace is null?"Select a trusted workspace first.":null;
         string? NeedRoom()=>snapshot.Room is null?"Create or select a board room first.":null;
         var list=new List<PaletteCommand>();
-        foreach(var item in NavItems){var name=item.Name;list.Add(new("Go to "+name,"Navigate",item.Icon,item.Key,()=>Navigate(name)));}
+        foreach(var item in NavItems){var name=item.Name;list.Add(new("Go to "+PageLabel(name),"Navigate",item.Icon,item.Key,()=>Navigate(name)));}
         list.AddRange(new PaletteCommand[]
         {
             new("Copy team invitation","Agents","team","Ctrl+I",()=>_=QuickShare(true),NeedWorkspace),

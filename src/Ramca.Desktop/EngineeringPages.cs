@@ -87,7 +87,7 @@ internal sealed partial class MainWindow
             new MenuEntry("Remove trust…","trash",()=>_=RemoveTrust(),Kind:ButtonKind.Danger,Blocked:()=>list.Current is null?"Select a workspace first.":null,
                 Tip:"Schedule removal of this trust entry on the next launch. Files are never deleted."));
         var detail=DetailPanel(Theme.Wrap(workspaceDetails),wsOpenButton,wsGitButton,wsRenameButton,wsDefaultButton,more);
-        return Page("Workspaces","Trusted project folders. Switching your view never moves connected agents.",SplitView(list,detail,560),
+        return Page("Projects","Choose a trusted folder. Agents stay in their assigned projects.",SplitView(list,detail,460),
             Theme.Button("Add workspace",AddWorkspace,"plus",ButtonKind.Primary,"Trust a new project folder"));
     }
     private void UpdateWorkspaces()
@@ -108,7 +108,7 @@ internal sealed partial class MainWindow
         var w=workspaceList.Current;
         var none=w is null?"Select a workspace first.":null;
         foreach(var b in new[]{wsOpenButton,wsGitButton,wsRenameButton,wsDefaultButton})if(b is not null)b.BlockedReason=none;
-        if(w is not null&&wsOpenButton is not null&&Same(w.Path,snapshot.Workspace))wsOpenButton.BlockedReason="You are already viewing this workspace.";
+        if(w is not null&&wsOpenButton is not null)wsOpenButton.BlockedReason=!Directory.Exists(w.Path)?"This folder no longer exists. Remove its trust or locate the project.":Same(w.Path,snapshot.Workspace)?"You are already viewing this workspace.":null;
         if(w is not null&&wsGitButton is not null&&!Same(w.Path,snapshot.Workspace))wsGitButton.BlockedReason="Open this workspace first; Git status runs in the viewed workspace.";
         if(w is null)
         {
@@ -157,8 +157,10 @@ internal sealed partial class MainWindow
         using var folder=new FolderBrowserDialog{Description="Choose the exact project folder to trust",UseDescriptionForTitle=true,ShowNewFolderButton=true};
         if(folder.ShowDialog(this)!=DialogResult.OK)return;
         var path=folder.SelectedPath;
-        var alias=Dialogs.Ask(this,"Trust workspace","Workspace name",Path.GetFileName(path),100);
-        if(alias is null||!Dialogs.Confirm(this,"Trust this folder?",path+"\n\nAuthorized agents may read and edit this project, and run approved build commands and (when the Director approves it) shell commands in it, according to host policy.","Trust folder",Tone.Warning))return;
+        var alias=Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
+        if(snapshot.Workspaces.Any(w=>string.Equals(w.Name,alias,StringComparison.OrdinalIgnoreCase)))
+            alias=Dialogs.Ask(this,"Name project","Choose a unique project name",alias,100);
+        if(string.IsNullOrWhiteSpace(alias)||!Dialogs.Confirm(this,"Trust this folder?",path+"\n\nAuthorized agents may read and edit this project, and run approved build commands and (when the Director approves it) shell commands in it, according to host policy.","Trust folder",Tone.Warning))return;
         await RunAction(async()=>{
             await Task.Run(()=>Host.Guard.RegisterLiveWorkspace(path,alias));
             SelectWorkspace(path);Notify("Trusted "+alias,Tone.Success);
@@ -200,7 +202,7 @@ internal sealed partial class MainWindow
             MenuEntry.Separator,
             new MenuEntry("Revoke access…","close",()=>_=RevokeAgent(),Kind:ButtonKind.Danger,Blocked:TeamBlocked,Tip:"Invalidate the current attachment; work and history remain"));
         var detail=DetailPanel(Theme.Wrap(teamDetails),teamMessageButton,teamPermissionsButton,resumeButton,more);
-        return Page("Team","Named agents on this room's board. A name is an identity, not proof that its AI chat is active.",SplitView(list,detail,560),InviteButton("Invite agent"));
+        return Page("Agents","Named agents on this room's board. A name is an identity, not proof that its AI chat is active.",SplitView(list,detail,560),InviteButton("Invite agent"));
     }
     private string? TeamBlocked()=>teamList?.Current is null?"Select an agent first.":snapshot.Room is null?"Select a room first.":null;
     private void UpdateTeam(){if(teamList is null)return;teamList.SetRows(snapshot.Agents,a=>a.Id);teamList.Invalidate();ShowAgent();}
@@ -309,6 +311,8 @@ internal sealed partial class MainWindow
     }
 
     // ───────────── Tasks (board) ─────────────
+    private TableLayoutPanel? taskLayout;
+    private Control? taskDetailHost;
     private Control CreateTasks()
     {
         var board=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=TaskLanes.Length,RowCount=1,Margin=Padding.Empty,Padding=Padding.Empty,BackColor=Theme.Base};
@@ -329,8 +333,9 @@ internal sealed partial class MainWindow
             new MenuEntry("Reopen…","refresh",()=>_=ManageTask(SelectedTask,"reopen"),Blocked:()=>SelectedTask is null?"Select a task first.":SelectedTask.Status=="open"?"The task is already open.":null,Tip:"Return the task to Open"),
             new MenuEntry("Edit title and details…","file-edit",()=>_=ManageTask(SelectedTask,"revise"),Blocked:()=>SelectedTask is null?"Select a task first.":null,Tip:"Revise the task text"));
         var detail=DetailPanel(Theme.Wrap(taskDetails),taskAssignButton,taskCompleteButton,taskBlockButton,more);
-        var layout=Theme.Cols(-1,430);layout.BackColor=Theme.Base;
-        var detailHost=Theme.Surface(Theme.Panel);detailHost.Margin=new Padding(10,0,0,0);detailHost.Controls.Add(detail);detail.Dock=DockStyle.Fill;
+        var layout=Theme.Cols(-1,0);layout.BackColor=Theme.Base;
+        taskLayout=layout;
+        var detailHost=Theme.Surface(Theme.Panel);taskDetailHost=detailHost;detailHost.Margin=new Padding(10,0,0,0);detailHost.Controls.Add(detail);detail.Dock=DockStyle.Fill;
         layout.Controls.Add(board,0,0);layout.Controls.Add(detailHost,1,0);
         return Page("Tasks","Plan and track work on the shared board. Agents claim, update and complete tasks with evidence.",layout,
             Theme.Button("Pins",ShowPins,"pin",ButtonKind.Secondary,"Pinned decisions and rules for this room"),
@@ -359,6 +364,8 @@ internal sealed partial class MainWindow
     {
         if(taskDetails is null)return;
         var t=SelectedTask;
+        if(taskLayout is not null)taskLayout.ColumnStyles[1].Width=t is null?0:Math.Min(Theme.Dpi(360),Math.Max(Theme.Dpi(260),taskLayout.Width/3));
+        if(taskDetailHost is not null)taskDetailHost.Visible=t is not null;
         string? none=snapshot.Room is null?"Select a room first.":t is null?"Select a task first.":null;
         if(taskAssignButton is not null)taskAssignButton.BlockedReason=none??(t!.Status=="done"?"Reopen the task before assigning it.":null);
         if(taskCompleteButton is not null)taskCompleteButton.BlockedReason=none??(t!.Status=="done"?"This task is already done.":null);
@@ -455,8 +462,9 @@ internal sealed partial class MainWindow
         list.ItemActivate+=(_,_)=>_=InspectEdit();
         reviewEditButton=Theme.Button("Inspect diff",()=>_=InspectEdit(),"eye",ButtonKind.Primary,"Compare the recorded before-state with the current file (double-click a row)");
         undoButton=Theme.Button("Undo edit…",()=>_=UndoEdit(),"undo",ButtonKind.Danger,"Restore the recorded snapshot after hash verification and an exact preview");
-        return Page("Changes","Every journaled edit with its author. Inspect the diff, then undo safely with hash verification.",
-            SplitView(left,DetailPanel(diff,reviewEditButton,undoButton),600));
+        return Page("Changes","Review applied edits or proposals before integration.",
+            SplitView(left,DetailPanel(diff,reviewEditButton,undoButton),480),
+            Theme.Button("Proposed changes",()=>Navigate("Candidates"),"branch",ButtonKind.Secondary,"Review isolated work submitted by agents"));
     }
     private void UpdateEdits()
     {
@@ -553,8 +561,9 @@ internal sealed partial class MainWindow
         candidateAskButton=Theme.Button("Ask Director",()=>_=AskCoordinator(),"chat",ButtonKind.Ghost,"Send the Director a private review or integration instruction");
         var more=MoreButton(new MenuEntry("Archive checkout…","archive",()=>_=ArchiveCandidate(),Kind:ButtonKind.Danger,
             Blocked:()=>list.Current is null?"Select a candidate first.":null,Tip:"Remove a clean, integrated worktree; proposal history stays"));
-        return Page("Candidates","Isolated worktrees with exact submitted commits. Independent review first, then your local approval to integrate.",
-            SplitView(list,DetailPanel(diff,candidateReviewButton,candidateIntegrateButton,candidateAskButton,more),600),
+        return Page("Proposed changes","Review submitted changes before adding them to your project.",
+            SplitView(list,DetailPanel(diff,candidateReviewButton,candidateIntegrateButton,candidateAskButton,more),480),
+            Theme.Button("Applied edits",()=>Navigate("Changes"),"diff",ButtonKind.Secondary,"Return to the edit journal"),
             Theme.Button("Review gate…",()=>_=ShowReviews(),"shield",ButtonKind.Secondary,"How many independent approvals, QA and Director reviews are required"));
     }
     private void UpdateCandidates(){if(candidateList is null)return;candidateList.SetRows(snapshot.Candidates,c=>c.Id);candidateList.Invalidate();UpdateCandidateActions();}

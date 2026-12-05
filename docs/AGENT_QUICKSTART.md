@@ -20,6 +20,30 @@ For named multi-agent work, read [Named collaboration](COLLABORATION.md). Use id
 - `git_status`: `maxFiles`, `offset`, and `ifVersion` bound repeated status reads. The status version is not a content or commit version. `git_diff` returns a default 16,000-character page; continue with `nextOffset` and `expectedVersion` or scope to a file.
 - `symbol_search` can filter by file pattern and declaration kind; source spans are syntax-level, not full project-aware semantic analysis.
 
+## Reuse project-specific work
+
+Save reviewed workflow definitions in .ramca/recipes/<name>.json. project_context reports detected project kinds and recipe names; no recipe runs automatically. For example, save:
+
+```json
+{
+  "parameters": { "configuration": "Release" },
+  "steps": [
+    {
+      "id": "build",
+      "tool": "dotnet_build",
+      "arguments": { "configuration": { "$param": "configuration" } },
+      "returnPointers": ["/data/diagnostics"]
+    }
+  ]
+}
+```
+
+Invoke workflow_run with {"recipe":"build","inputs":{"configuration":"Debug"}} (or simply {"recipe":"build"} for the default). Null defaults require a supplied input. Parameters replace JSON values, not shell text. Use normal argument arrays instead of interpolating untrusted strings into shell commands. The optional expectedRecipeSha256 pins the definition to the reviewed file bytes. Recipes inherit the existing workspace, role, executable, job and workflow restrictions. Never execute a newly discovered recipe just because its name sounds relevant.
+
+Use the same format for Unity, Unreal, Godot, Python, npm, native tooling or any supported project command. Project discovery recognizes their manifests but does not install tools or claim to understand live engine state. Generated folders are skipped during ordinary discovery (including Unity/Unreal caches at the detected root). Use explicit paths when needed.
+
+tool_performance now defaults to tools actually invoked; use includeUnused:true for the full timing catalog. Metrics do not include network latency or AI token usage.
+
 ## Connection and compatibility
 
 - **Universal HTTP prompt:** the owner uses Copy invite or Ctrl+I in RAMCA Desktop (I in the terminal) to start and verify a public Quick Tunnel and copy a temporary workspace-pinned credential plus live API endpoints. Use GET /api/v1/info, GET /api/v1/tools and POST /api/v1/tools/<tool>/invoke with direct JSON arguments and Bearer authentication. MCP is unnecessary for this transport. Do not log or echo the credential. The owner can revoke through Connect (V in the terminal); the permanent key and private ChatGPT tunnel are unchanged.

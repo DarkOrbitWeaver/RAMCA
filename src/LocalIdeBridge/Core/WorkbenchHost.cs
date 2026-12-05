@@ -156,8 +156,17 @@ public sealed class WorkbenchHost : IAsyncDisposable
                 (args,ctx,ct)=>Task.FromResult(UniversalAgentAccess.Current?.Resume(Database,Candidates)??ToolResult.Fail("authorization_required","Named agent required."))));
             Registry.Register(new ToolDefinition("agent_policy","collaboration",
                 "Inspect effective capability restrictions; Director may set their own restriction layer for another agent using current revision and approve or revoke shell commands with allowShell. Owner restrictions cannot be removed.",false,true,"Versioned durable policy update.",
-                [new("targetAgentId","string","Agent to inspect or restrict."),new("expectedRevision","integer","Required for updates."),new("denied","array","Replacement Director deny groups; omit for read.",ItemsSchema:new System.Text.Json.Nodes.JsonObject{["type"]="string"}),new("allowShell","boolean","Director only: true approves run_command for this agent, false revokes it. Subagents are denied until approved.")],
-                (args,ctx,ct)=>Task.FromResult(UniversalAgentAccess.Current?.Policy(args.OptionalString("targetAgentId"),args.OptionalLong("expectedRevision",-1),args["denied"] is null?null:args.OptionalStringList("denied").ToArray(),args["allowShell"] is null?null:args.OptionalBool("allowShell",false))??ToolResult.Fail("authorization_required","Named agent required."))));
+                [
+                    new("targetAgentId","string","Agent to inspect or restrict."),
+                    new("expectedRevision","integer","Required for updates."),
+                    new("denied","array","Replacement Director deny groups; omit for read.",ItemsSchema:new System.Text.Json.Nodes.JsonObject{["type"]="string"}),
+                    new("allowShell","boolean","Director only: true approves run_command for this agent, false revokes it. Subagents are denied until approved.")
+                ],
+                (args,ctx,ct)=>Task.FromResult(UniversalAgentAccess.Current?.Policy(
+                    args.OptionalString("targetAgentId"),
+                    args.OptionalLong("expectedRevision",-1),
+                    args["denied"] is null?null:args.OptionalStringList("denied").ToArray(),
+                    args["allowShell"] is null?null:args.OptionalBool("allowShell",false))??ToolResult.Fail("authorization_required","Named agent required."))));
 
             Registry.RegisterRange(Candidates.Tools());
             Registry.Register(new ToolDefinition(

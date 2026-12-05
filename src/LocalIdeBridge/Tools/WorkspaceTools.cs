@@ -11,8 +11,28 @@ public static class WorkspaceTools
 {
     public static readonly HashSet<string> DefaultIgnoredDirs = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".git", "bin", "obj", "node_modules", ".vs", ".idea", "packages", "TestResults", ".next", "dist"
+        ".git", "bin", "obj", "node_modules", ".vs", ".idea", "packages", "TestResults", ".next", "dist", "publish", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".gradle", ".godot", ".cache"
     };
+
+    private static bool IsGeneratedDirectory(string workspace, string directory)
+    {
+        var name = Path.GetFileName(directory);
+        // Preserve Unity's real package manifests even though NuGet's old
+        // packages directory is normally generated. Engine caches are ignored
+        // only at a detected root, not in arbitrary source folders.
+        var parent = Path.GetDirectoryName(directory);
+        var atRoot = parent is not null && string.Equals(parent, workspace, OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        if (atRoot && File.Exists(Path.Combine(workspace, "ProjectSettings", "ProjectVersion.txt")))
+        {
+            if (name.Equals("Packages", StringComparison.OrdinalIgnoreCase)) return false;
+            if (name is "Library" or "Temp" or "Logs" or "UserSettings") return true;
+        }
+        if (DefaultIgnoredDirs.Contains(name)) return true;
+        if (atRoot && name is "Binaries" or "Intermediate" or "Saved" or "DerivedDataCache")
+            return Directory.EnumerateFiles(workspace, "*.uproject", SearchOption.TopDirectoryOnly).Any();
+        return false;
+    }
 
     public static IEnumerable<ToolDefinition> Create(
         PortablePaths paths,
@@ -208,7 +228,7 @@ public static class WorkspaceTools
                         ct.ThrowIfCancellationRequested();
                         var name = Path.GetFileName(child);
                         var isDir = Directory.Exists(child);
-                        if (!includeIgnored && isDir && DefaultIgnoredDirs.Contains(name))
+                        if (!includeIgnored && isDir && IsGeneratedDirectory(ws, child))
                             continue;
                         if (!guard.IsSafeEntryInsideWorkspace(ws, child))
                             continue;
@@ -374,7 +394,7 @@ public static class WorkspaceTools
             {
                 var sd = subDirs[i];
                 var name = Path.GetFileName(sd);
-                if (!includeIgnored && DefaultIgnoredDirs.Contains(name))
+                if (!includeIgnored && IsGeneratedDirectory(workspaceRoot, sd))
                     continue;
                 if (guard.IsSafeEntryInsideWorkspace(workspaceRoot, sd))
                     stack.Push(sd);

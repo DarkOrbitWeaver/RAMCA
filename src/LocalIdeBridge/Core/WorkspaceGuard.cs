@@ -142,7 +142,9 @@ public sealed class WorkspaceGuard : IDisposable
         var full = NormalizeRoot(directoryPath);
         var candidates=Path.Combine(_paths.SandboxDir,"ramca-candidates");
         if (IsEqualOrInside(full,candidates) || IsEqualOrInside(candidates,full))
-            throw new WorkspaceViolationException("Managed candidate workspaces cannot be registered as ordinary trusted roots.");
+            throw new WorkspaceViolationException(IsEqualOrInside(candidates, full) && !IsEqualOrInside(full, candidates)
+                ? "This folder contains RAMCA’s running installation or candidate storage. Run RAMCA from a separate portable folder, then add this project again."
+                : "A managed candidate cannot be added as an ordinary project. Open it through Proposed changes instead.");
         ValidateTrustableDirectory(full);
         if (!Directory.Exists(full))
             throw new DirectoryNotFoundException($"Workspace folder does not exist: {full}");
