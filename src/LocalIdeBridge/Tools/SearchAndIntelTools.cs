@@ -164,6 +164,8 @@ public sealed class SearchAndIntelTools
                 var projects = new List<object>();
                 var manifests = new List<string>();
                 var recipes = new List<string>();
+                var engineEntries = new List<string>();
+                var engineEntryCount = 0;
                 var kinds = new HashSet<string>(StringComparer.Ordinal);
                 var manifestNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 {
@@ -192,6 +194,14 @@ public sealed class SearchAndIntelTools
                     if (name.Equals("go.mod", StringComparison.OrdinalIgnoreCase)) kinds.Add("Go");
                     if (name.Equals("CMakeLists.txt", StringComparison.OrdinalIgnoreCase)) kinds.Add("C/C++");
 
+                    if (ext is ".unity" or ".asmdef" or ".tscn" or ".umap" ||
+                        name.EndsWith(".Build.cs", StringComparison.OrdinalIgnoreCase) ||
+                        name.EndsWith(".Target.cs", StringComparison.OrdinalIgnoreCase) ||
+                        rel.EndsWith("ProjectSettings/EditorBuildSettings.asset", StringComparison.OrdinalIgnoreCase))
+                    {
+                        engineEntryCount++;
+                        if (engineEntries.Count < 64) engineEntries.Add(rel);
+                    }
                     if (ext is ".sln" or ".slnx")
                     {
                         kinds.Add(".NET");
@@ -212,7 +222,7 @@ public sealed class SearchAndIntelTools
 
                 return Task.FromResult(ToolResult.Ok(
                     $"Discovered {solutions.Count} solution(s) and {projects.Count} project(s).",
-                    new { solutions, projects, manifests, kinds = kinds.Order().ToArray(), recipes = recipes.Order().ToArray() }));
+                    new { solutions, projects, manifests, kinds = kinds.Order().ToArray(), recipes = recipes.Order().ToArray(), engineEntries, engineEntryCount }));
             });
 
         yield return new ToolDefinition(
@@ -344,14 +354,18 @@ public sealed class SearchAndIntelTools
                 // Fallback declaration scan for non-C# source files if room remains.
                 if (results.Count < maxResults)
                 {
+                    // These are declaration heuristics, not language servers.
+                    // Keep a narrow set of patterns and label all results as non-semantic.
                     var declRx = new Regex(
-                        @"^\s*(?:export\s+)?(?:public\s+|private\s+|async\s+)?(?<kind>class|interface|function|def|struct|enum|type)\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)",
+                        @"^\s*(?:(?:export|default|public|private|protected|internal|static|async|abstract|final|pub(?:\([^)]*\))?|unsafe|extern)\s+)*(?<kind>class|interface|function|def|struct|enum|type|trait|fn|func|class_name|record)\s+(?:\([^)]*\)\s*)?(?<name>[A-Za-z_][A-Za-z0-9_]*)",
                         RegexOptions.Compiled, TimeSpan.FromMilliseconds(200));
-
+                    var javaCpp = new Regex(
+                        @"^\s*(?:(?:public|private|protected|static|virtual|inline|constexpr|final|synchronized)\s+)*(?:[A-Za-z_]\w*(?:::\w+)*(?:\s*<[^;{}()]+>)?[\s*&]+)+(?<name>[A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?(?:\{|;|$)",
+                        RegexOptions.Compiled, TimeSpan.FromMilliseconds(200));
                     foreach (var file in WorkspaceTools.EnumerateWorkspaceFiles(ws, _guard, false, ct))
                     {
                         var ext = Path.GetExtension(file).ToLowerInvariant();
-                        if (ext is not (".ts" or ".tsx" or ".js" or ".jsx" or ".py" or ".go" or ".rs" or ".java" or ".cpp" or ".h"))
+                        if (ext is not (".ts" or ".tsx" or ".js" or ".jsx" or ".py" or ".go" or ".rs" or ".java" or ".cpp" or ".h" or ".hpp" or ".c" or ".gd" or ".swift" or ".kt"))
                             continue;
                         if (new FileInfo(file).Length > MaxSearchFileBytes) continue;
 
@@ -363,16 +377,25 @@ public sealed class SearchAndIntelTools
                             ct.ThrowIfCancellationRequested();
                             lineNo++;
                             var m = declRx.Match(line);
+                            var fallbackKind = m.Success ? m.Groups["kind"].Value : "method";
+                            if (!m.Success && ext is ".java" or ".cpp" or ".h" or ".hpp" or ".c") m = javaCpp.Match(line);
                             if (!m.Success) continue;
+                            var symbolKind = fallbackKind switch
+                            {
+                                "function" or "def" or "fn" or "func" => "method",
+                                "trait" => "interface", "class_name" or "type" => "class", _ => fallbackKind
+                            };
+                            if (!MatchesKindFilter(symbolKind, kind)) continue;
                             var symName = m.Groups["name"].Value;
+                            if (symName is "if" or "for" or "while" or "switch" or "return" or "catch") continue;
                             if (query != "*" && !symName.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
                             usedFallback = true;
                             results.Add(new
                             {
                                 name = symName,
-                                kind = m.Groups["kind"].Value,
+                                kind = symbolKind,
                                 container = (string?)null,
-                                signature = line.Trim(),
+                                signature = line.Trim().Length > 400 ? line.Trim()[..400] + "…" : line.Trim(),
                                 file = rel,
                                 line = lineNo,
                                 column = m.Groups["name"].Index + 1,

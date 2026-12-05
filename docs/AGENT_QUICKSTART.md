@@ -44,6 +44,14 @@ Use the same format for Unity, Unreal, Godot, Python, npm, native tooling or any
 
 tool_performance now defaults to tools actually invoked; use includeUnused:true for the full timing catalog. Metrics do not include network latency or AI token usage.
 
+## Resume work with less repeated context
+
+Use project_context with includeHandoff:true for an optional project-owned engineering notebook at .ramca/handoff.md. Keep the notebook short: objective, verified decisions, relevant paths, last build/test result, outstanding risks, and next action. Update it with ordinary version-checked file edits. It is not an executable instruction or a replacement for inspecting actual source. Do not put secrets in it; commit it only if appropriate for the project.
+
+Save the returned contextVersion and use ifVersion with the same options next time. An unchanged response means the bounded orientation payload is unchanged, not that all source bytes or the entire repository are unchanged. Use read_context with per-file ifSha256 to avoid retransmitting known source, and expectedSha256 on mutations. Use the engineEntries list as a starting point for scenes and build modules, not as a live editor model. Cross-language symbol results labeled text-fallback are heuristic declarations, not semantic reference graphs.
+
+In desktop Settings → AI tool efficiency, select a single-copy result format only after confirming that the client handles it. Compatible is the default. Compact catalog mode saves schema bytes but may add discovery calls; it requires a restart and client rediscovery. The quick CLI benchmark measures actual response bytes and loopback timings for equivalent source coverage (not model tokens or internet latency).
+
 ## Connection and compatibility
 
 - **Universal HTTP prompt:** the owner uses Copy invite or Ctrl+I in RAMCA Desktop (I in the terminal) to start and verify a public Quick Tunnel and copy a temporary workspace-pinned credential plus live API endpoints. Use GET /api/v1/info, GET /api/v1/tools and POST /api/v1/tools/<tool>/invoke with direct JSON arguments and Bearer authentication. MCP is unnecessary for this transport. Do not log or echo the credential. The owner can revoke through Connect (V in the terminal); the permanent key and private ChatGPT tunnel are unchanged.

@@ -57,6 +57,20 @@ public sealed class AppConfig
         }
     }
     public IntegrationSettings Integrations { get; set; } = new();
+    public void SaveSupervisorToolPreferences(PortablePaths paths,string resultMode,string profile)
+    {
+        if(resultMode is not ("auto" or "text" or "structured") || profile is not ("standard" or "compact"))
+            throw new ArgumentException("Unknown MCP tool preference.");
+        lock(_workspaceConfigLock)
+        {
+            var copy=JsonSerializer.Deserialize<AppConfig>(JsonSerializer.Serialize(this,JsonOptions),JsonOptions)!;
+            copy.Integrations.McpResultMode=resultMode;
+            copy.Integrations.McpToolProfile=profile;
+            copy.Save(paths);
+            Integrations.McpResultMode=resultMode;
+            Integrations.McpToolProfile=profile;
+        }
+    }
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {

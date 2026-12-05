@@ -38,6 +38,7 @@ internal sealed partial class MainWindow:Form
     private int dirty=1,ticks;
     private Task? refreshTask,startTask,actionTask;
     private string? approvalId;
+    private string? approvalSignature;
     private string? lastGitWorkspace; private DateTimeOffset statusUntil;
     private readonly bool smoke;
     internal int ExitCode{get;private set;}
@@ -330,8 +331,12 @@ internal sealed partial class MainWindow:Form
         bool paused=Host.Registry.IsPaused;
         serverPill.Set(paused?"Writes paused":"Online",paused?Tone.Warning:Tone.Success,
             paused?"New write operations are refused until you resume. Running jobs may finish.":"Listener online at "+Host.BoundLocalUrl);
-        pauseButton.IconKey=paused?"play":"pause";pauseButton.Kind=paused?ButtonKind.Warning:ButtonKind.Secondary;
-        pauseButton.Tip=paused?"Resume write operations (Ctrl+Shift+P)":"Pause new write operations for every agent (Ctrl+Shift+P)";pauseButton.Invalidate();
+        var pauseIcon=paused?"play":"pause";
+        if(pauseButton.IconKey!=pauseIcon)
+        {
+            pauseButton.IconKey=pauseIcon;pauseButton.Kind=paused?ButtonKind.Warning:ButtonKind.Secondary;
+            pauseButton.Tip=paused?"Resume write operations (Ctrl+Shift+P)":"Pause new write operations for every agent (Ctrl+Shift+P)";pauseButton.Invalidate();
+        }
         var keys=Host.Universal.ActiveSessionCount;
         keysPill.Visible=keys>0;keysPill.Set(Fmt.Plural(keys,"public key"),Tone.Info,"Active public invitation keys. Revoke them from Invite › All connection options.");
         if(!Same(lastGitWorkspace,s.Workspace)){lastGitWorkspace=s.Workspace;gitPill.Set("Git · not checked",Tone.Muted,"Use Workspaces › Git status to inspect the branch.");}
@@ -602,7 +607,12 @@ internal sealed partial class MainWindow:Form
     private void RenderApproval()
     {
         var pending=Host.WorkspaceApprovals.Pending;
-        if(pending is null&&Host.WorkspaceApprovals.Blocked)
+        var blocked=Host.WorkspaceApprovals.Blocked;
+        var seconds=pending is null?0:Math.Max(0,Math.Ceiling(Host.WorkspaceApprovals.Remaining(pending).TotalSeconds));
+        var signature=pending is null?(blocked?"blocked":"none"):pending.Id+":"+seconds;
+        if(signature==approvalSignature)return;
+        approvalSignature=signature;
+        if(pending is null&&blocked)
         {
             approvalId=null;ShowApproval(true,Tone.Info);
             approvalText.Text="Workspace requests are paused after a declined or expired request. Re-enable to let agents ask again — each request still needs your approval.";
@@ -612,7 +622,7 @@ internal sealed partial class MainWindow:Form
         approveButton.Text="Review & approve…";approveButton.IconKey="check";approveButton.Kind=ButtonKind.Success;approveButton.Invalidate();declineButton.Visible=true;
         if(pending is null){approvalId=null;ShowApproval(false,Tone.Warning);return;}
         approvalId=pending.Id;ShowApproval(true,Tone.Warning);
-        var remaining=Math.Max(0,Host.WorkspaceApprovals.Remaining(pending).TotalSeconds);
+        var remaining=seconds;
         var kind=pending.Kind=="integration"?"Candidate integration":"Workspace access";
         approvalText.Text=$"Approval needed  ·  {kind}  ·  {pending.Alias}  ·  {Math.Ceiling(remaining)}s left";
         var expired=remaining>0?null:"This request has expired.";
@@ -661,6 +671,7 @@ internal sealed partial class MainWindow:Form
             if(refreshTask is not null)await refreshTask;
             if(editPreviewTask is not null)await editPreviewTask;
             if(candidatePreviewTask is not null)await candidatePreviewTask;
+            if(activityPreviewTask is not null)await activityPreviewTask;
             if(actionTask is not null){try{await actionTask;}catch{}}
             if(consoleTask is not null){try{await consoleTask;}catch{}}
             if(host is not null)

@@ -123,6 +123,12 @@ internal static class DesktopSmoke
                 var rejoined=await Call(replacement,"agent_join",new{username="FIXTURE-LEAD",inviteCode=invitation.Code});
                 Require(rejoined["agent"]!["id"]!.GetValue<string>()==joined["agent"]!["id"]!.GetValue<string>(),"Resume exact identity in selected room");
                 passed.Add("Room-bound invitations and non-default room resume verified.");
+                var command=await h.Registry.InvokeAsync("run_command",new JsonObject{["command"]="dotnet",["arguments"]=new JsonArray("--version")});
+                Require(command.Success&&command.ExecutionId is not null,"Fixture command completed");
+                await form.SmokeAutomaticActivityOutput(command.ExecutionId!);
+                passed.Add("Activity selection loads output automatically and retains it through refresh.");
+                form.SmokeNavigate("Settings");
+                await Task.Delay(2000); // Separate rendering/startup activity from the idle sample.
                 using(var process=Process.GetCurrentProcess())
                 {
                     process.Refresh();var cpu=process.TotalProcessorTime;var elapsed=Stopwatch.StartNew();

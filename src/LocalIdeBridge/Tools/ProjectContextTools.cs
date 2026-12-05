@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LocalIdeBridge.Core;
@@ -15,13 +16,15 @@ public static class ProjectContextTools
         yield return new ToolDefinition(
             Name: "project_context",
             Category: "code_intel",
-            Description: "One-call project orientation: workspace/Git state, solution/project manifests and bounded file tree. Uses existing read-only tools; independent discovery runs concurrently. Avoid 3+ separate agent interactions.",
+            Description: "Project orientation: Git state, manifests, recipes, tree and optional durable handoff. Pass ifVersion to skip unchanged context.",
             IsReadOnly: true, IsIdempotent: true, SideEffects: "None.",
             Parameters:
             [
                 new("maxProjects", "integer", "Maximum project/solution/manifests entries per category (1-30).", Default: 12),
                 new("maxTreeEntries", "integer", "Maximum shallow repository entries (10-180).", Default: 60),
-                new("maxDepth", "integer", "Tree depth (1-5).", Default: 3)
+                new("maxDepth", "integer", "Tree depth (1-5).", Default: 3),
+                new("ifVersion", "string", "Previous contextVersion; returns only a marker if unchanged."),
+                new("includeHandoff", "boolean", "Read the project-owned .ramca/handoff.md notebook (bounded, untrusted content).", Default: false)
             ],
             Handler: async (args, ctx, ct) =>
             {
@@ -70,25 +73,45 @@ public static class ProjectContextTools
                     ["manifests"] = Take(projectInfo, "manifests", maxProjects),
                     ["projectKinds"] = Take(projectInfo, "kinds", 16),
                     ["recipes"] = Take(projectInfo, "recipes", 24),
+                    ["engineEntries"] = Take(projectInfo, "engineEntries", 24),
+                    ["engineEntryCount"] = projectInfo?["engineEntryCount"]?.DeepClone(),
                     ["tree"] = Take(tree, "entries", maxTree),
                     ["treeTruncated"] = tree?["truncated"]?.DeepClone(),
                     ["metadataTruncated"] = new[] { "solutions", "projects", "manifests", "recipes" }.Any(field =>
-                        (projectInfo?[field] as JsonArray)?.Count > (field == "recipes" ? 24 : maxProjects)),
+                        (projectInfo?[field] as JsonArray)?.Count > (field == "recipes" ? 24 : maxProjects)) ||
+                        (projectInfo?["engineEntryCount"]?.GetValue<int>() ?? 0) > 24,
                     ["errors"] = errors
                 };
+                // The handoff is explicitly requested project data, not an instruction to execute.
+                if (args.OptionalBool("includeHandoff", false))
+                {
+                    var notebook = await registry.InvokeAsync("read_context", new JsonObject
+                    {
+                        ["items"] = new JsonArray(new JsonObject { ["path"] = ".ramca/handoff.md" }),
+                        ["maxBytes"] = 6000
+                    }, pinned, ct).ConfigureAwait(false);
+                    payload["handoff"] = Data(notebook, "handoff");
+                }
+                // Leave space for the version token and envelope metadata.
+                const int maxPayloadBytes = 23800;
                 var serialized = JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions);
-                if (serialized.Length > 24_000)
+                if (serialized.Length > maxPayloadBytes)
                 {
                     // Large project metadata is not silently claimed complete.
                     payload["truncated"] = true;
-                    foreach (var field in new[] { "tree", "projects", "solutions", "manifests", "recipes" })
+                    foreach (var field in new[] { "tree", "engineEntries", "projects", "solutions", "manifests", "recipes" })
                         if (payload[field] is JsonArray list)
                             while (list.Count > 0 &&
-                                JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions).Length > 24_000)
+                                JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions).Length > maxPayloadBytes)
                                 list.RemoveAt(list.Count - 1);
-                    if (JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions).Length > 24_000)
+                    if (JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions).Length > maxPayloadBytes)
                         return ToolResult.Fail("context_budget_exceeded", "Project context cannot fit a 24 KiB response budget.");
                 }
+                var version = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions)));
+                if (string.Equals(args.OptionalString("ifVersion"), version, StringComparison.OrdinalIgnoreCase))
+                    return ToolResult.Ok("Project context unchanged.", new { contextVersion = version, unchanged = true });
+                payload["contextVersion"] = version;
+                payload["unchanged"] = false;
                 return ToolResult.Ok(
                     $"Project context: {(status?["gitBranch"]?.ToString() ?? "unknown")} · " +
                     $"{payload["dirtyFileCount"]?.ToString() ?? "unknown"} changed · " +

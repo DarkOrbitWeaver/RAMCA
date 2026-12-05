@@ -18,6 +18,10 @@ internal sealed partial class MainWindow
     private string? selectedLog;
     private ActivityTabs? activityTabs;
     private bool refreshingActivity;
+    private Task? activityPreviewTask;
+    private int activityPreviewVersion;
+    private string? activityPreviewKey;
+    private Label? setToolPreferences;
     private int logNextLine = 1;
     private bool logHasMore;
 
@@ -191,25 +195,21 @@ internal sealed partial class MainWindow
             view.SelectedIndexChanged += (_, _) =>
             {
                 if (refreshingActivity) return;
-                selectedLog = null;
-                logHasMore = false;
-                ShowActivityDetail();
+                QueueActivityPreview();
             };
         }
 
         foreach (var view in new ListView[] { timeline, jobs, calls, errors })
         {
-            view.ItemActivate += (_, _) => _ = ReadJobLog();
+            view.ItemActivate += (_, _) => QueueActivityPreview(true);
         }
 
         tabs.SelectedIndexChanged += (_, _) =>
         {
-            selectedLog = null;
-            logHasMore = false;
-            ShowActivityDetail();
+            QueueActivityPreview();
         };
 
-        readOutputButton = Theme.Button("Read output", () => _ = ReadJobLog(), "log", ButtonKind.Primary, "Load the execution log for the selected job or call (double-click a row)");
+        readOutputButton = Theme.Button("Refresh output", () => QueueActivityPreview(true), "refresh", ButtonKind.Secondary, "Reload the selected execution output");
         logMoreButton = Theme.Button("Next page", () => _ = NextLog(), "chevron-down", ButtonKind.Secondary, "Load the next 150 log lines");
         cancelJobButton = Theme.Button("Cancel job", () => _ = CancelJob(), "stop", ButtonKind.Danger, "Request cancellation; the job reports its real terminal state");
         var more = MoreButton(
@@ -233,10 +233,7 @@ internal sealed partial class MainWindow
             errorList?.SetRows(snapshot.Calls.Where(call => !call.Success).ToArray(), call => call.Id.ToString());
             sessionList?.SetRows(snapshot.Sessions, session => session.Id);
             checkpointList?.SetRows(snapshot.Checkpoints, checkpoint => checkpoint.Id);
-            foreach (var view in new ListView?[] { allList, jobList, callList, errorList, sessionList, checkpointList })
-            {
-                view?.Invalidate();
-            }
+
         }
         finally
         {
@@ -245,8 +242,8 @@ internal sealed partial class MainWindow
 
         activityTabs.SetBadge(ActJobs, snapshot.Jobs.Count(job => job.Status is "running" or "queued"), Tone.Accent);
         activityTabs.SetBadge(ActErrors, snapshot.Calls.Count(call => !call.Success), Tone.Danger);
-        if (selectedLog is null) ShowActivityDetail();
-        else UpdateJobActions();
+        QueueActivityPreview();
+        UpdateJobActions();
     }
 
     private object? ActivitySelection()
@@ -326,7 +323,7 @@ internal sealed partial class MainWindow
                         .Field("Session", call.SessionId);
                     writer.Gap().Note(LogIdFor(call) is null
                         ? "Direct-call output logs are kept for recent calls in this RAMCA session only."
-                        : "Choose Read output to page through the log.");
+                        : "Output loads automatically when available.");
                 });
                 break;
             }
@@ -454,14 +451,54 @@ internal sealed partial class MainWindow
         Notify(sent ? "Cancellation requested. Waiting for the real terminal state." : "The job is no longer active.", sent ? Tone.Warning : Tone.Muted);
     });
 
-    private Task<bool> ReadJobLog() => RunAction(async () =>
+    private void QueueActivityPreview(bool force = false)
     {
-        var logId = LogIdFor(ActivitySelection())
-            ?? throw new InvalidOperationException("No execution log is available for this selection. Direct-call log references are retained for recent calls in the current host lifetime.");
-        selectedLog = logId;
-        logNextLine = 1;
-        await LoadLogPage();
-    });
+        if (closing || host is null || activityDetails is null) return;
+        var item = ActivitySelection();
+        var log = LogIdFor(item);
+        var key = log is null ? null : log + ":" + (item is JobRecord job ? job.Status : "call");
+        if (!force && key == activityPreviewKey)
+        {
+            if (log is null) ShowActivityDetail();
+            return;
+        }
+        activityPreviewKey = key;
+        activityPreviewVersion++;
+        selectedLog = null;
+        logHasMore = false;
+        ShowActivityDetail();
+        if (log is not null && activityPreviewTask is not { IsCompleted: false })
+            activityPreviewTask = AutoReadLogAsync();
+    }
+
+    private async Task AutoReadLogAsync()
+    {
+        while (!closing)
+        {
+            int version = activityPreviewVersion;
+            try
+            {
+                await Task.Delay(100, lifetime.Token);
+                if (version != activityPreviewVersion) continue;
+                var log = LogIdFor(ActivitySelection());
+                if (log is null) return;
+                var data = await Task.Run(() => Host.Logs.ReadRange(log, 1, 150), lifetime.Token);
+                if (version != activityPreviewVersion) continue;
+                if (closing) return;
+                selectedLog = log;
+                ShowLogPage(data);
+                return;
+            }
+            catch (OperationCanceledException) when (closing) { return; }
+            catch (Exception ex)
+            {
+                if (version != activityPreviewVersion) continue;
+                if (!closing && activityDetails is not null)
+                    RichWriter.Show(activityDetails, "log-error:" + version, writer => writer.Title("Output unavailable").Note(Host.Credentials.Redact(ex.Message)));
+                return;
+            }
+        }
+    }
 
     private Task<bool> NextLog() => RunAction(LoadLogPage);
 
@@ -470,18 +507,40 @@ internal sealed partial class MainWindow
         var logId = selectedLog ?? throw new InvalidOperationException("No selected log.");
         var data = await Task.Run(() => Host.Logs.ReadRange(logId, logNextLine, 150));
         if (selectedLog != logId || activityDetails is null) return;
+        ShowLogPage(data);
+    }
 
-        RichWriter.Show(activityDetails, "log:" + logId + ":" + data.StartLine, writer =>
+    private void ShowLogPage(LogSliceResult data)
+    {
+        if (activityDetails is null) return;
+        var logId = data.ExecutionId;
+        RichWriter.Show(activityDetails, "log:" + logId + ":" + data.StartLine + ":" + data.EndLine + ":" + data.TotalBytes, writer =>
         {
             writer.Title("Output log")
                 .Subtitle($"{logId}  ·  lines {data.StartLine}–{data.EndLine} of {data.TotalLines}")
                 .Gap()
                 .Code(data.Content);
+            if (data.WasCapTruncated) writer.Note("The retained log reached its size limit.");
         });
 
         logNextLine = data.EndLine + 1;
         logHasMore = data.HasMore;
         UpdateJobActions();
+    }
+
+    internal async Task SmokeAutomaticActivityOutput(string executionId)
+    {
+        Navigate("Activity");
+        await RefreshSnapshot();
+        activityTabs!.Select(ActCalls);
+        if(!callList!.SelectWhere(c=>LogIdFor(c)==executionId))
+            throw new InvalidOperationException("Execution not present in Activity.");
+        if(activityPreviewTask is not null)await activityPreviewTask;
+        if(selectedLog!=executionId||!activityDetails!.Text.Contains("Output log"))
+            throw new InvalidOperationException("Selecting a call did not load its output.");
+        await RefreshSnapshot();
+        if(LogIdFor(ActivitySelection())!=executionId||selectedLog!=executionId)
+            throw new InvalidOperationException("Refresh lost the activity selection or log.");
     }
 
     private async Task NewSession()
@@ -608,6 +667,12 @@ internal sealed partial class MainWindow
         resources.Body.Controls.Add(resourceRows);
         resources.Actions.Controls.Add(Theme.Button("Edit…", () => _ = EditRestartSettings(), "settings", ButtonKind.Secondary, "Stage listener and resource limits for the next launch"));
 
+        var agentTools = Make("AI tool efficiency", "Reduce repeated result data while keeping compatible clients working", "terminal", 190);
+        setToolPreferences = Theme.Label("", true);
+        setToolPreferences.Dock=DockStyle.Fill;setToolPreferences.AutoSize=false;
+        agentTools.Body.Controls.Add(setToolPreferences);
+        agentTools.Actions.Controls.Add(Theme.Button("Preferences…",()=>_=EditToolPreferences(),"settings",ButtonKind.Secondary));
+
         var tools = Make("Diagnostics & tools", "Checks and handy shortcuts", "terminal", 190);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, BackColor = Theme.Panel, Padding = new Padding(0, 6, 0, 0) };
         foreach (var button in new Control[]
@@ -641,6 +706,7 @@ internal sealed partial class MainWindow
     {
         if (setEndpoint is null || setPublic is null || setTunnel is null || setHome is null || setAppearance is null || setPolicy is null) return;
         var config = Host.Config;
+        if(setToolPreferences is not null)setToolPreferences.Text=$"Results: {config.Integrations.McpResultMode} · catalog: {config.Integrations.McpToolProfile}\nCatalog changes require restart and client rediscovery. Compatibility mode is safest if unsure.";
 
         setEndpoint.Text = Host.BoundLocalUrl;
 
@@ -707,6 +773,27 @@ internal sealed partial class MainWindow
             button.Selected = selected;
             button.Invalidate();
         }
+    }
+
+    private async Task EditToolPreferences()
+    {
+        using var dialog=Dialogs.Window("AI tool preferences",new Size(600,390));
+        var rows=Theme.Rows(56,26,38,26,38,-1,48);rows.Padding=new Padding(18);
+        rows.Controls.Add(Theme.Label("AI tool efficiency",false,Theme.Heading),0,0);
+        var modes=new[]{"auto","text","structured"};var profiles=new[]{"standard","compact"};
+        var mode=Theme.Combo();mode.Items.AddRange(new object[]{"Compatible (automatic)","Text only (single result)","Structured only (single result)"});
+        mode.SelectedIndex=Math.Max(0,Array.IndexOf(modes,Host.Config.Integrations.McpResultMode));mode.Dock=DockStyle.Fill;
+        var profile=Theme.Combo();profile.Items.AddRange(new object[]{"Standard (all routine tools)","Compact (small catalog + discovery)"});
+        profile.SelectedIndex=Math.Max(0,Array.IndexOf(profiles,Host.Config.Integrations.McpToolProfile));profile.Dock=DockStyle.Fill;
+        rows.Controls.Add(Theme.Label("Result format",true),0,1);rows.Controls.Add(mode,0,2);
+        rows.Controls.Add(Theme.Label("Tool catalog (next launch)",true),0,3);rows.Controls.Add(profile,0,4);
+        var info=Theme.Reader();info.Text="Single-result modes reduce duplicate payloads. Use Compatible if a client cannot read the result. Compact may require more tool discovery calls; choose it only when it improves your workflow. Existing client catalogs may need refreshing.";rows.Controls.Add(Theme.Wrap(info),0,5);
+        var actions=Theme.Flow();actions.FlowDirection=FlowDirection.RightToLeft;
+        var save=Theme.Button("Save",()=>dialog.DialogResult=DialogResult.OK,"check",ButtonKind.Primary);
+        var cancel=Theme.Button("Cancel",()=>dialog.DialogResult=DialogResult.Cancel);
+        actions.Controls.Add(save);actions.Controls.Add(cancel);rows.Controls.Add(actions,0,6);dialog.Controls.Add(rows);dialog.CancelButton=cancel;
+        if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+        await RunAction(async()=>{await Task.Run(()=>Host.Config.SaveSupervisorToolPreferences(paths,modes[mode.SelectedIndex],profiles[profile.SelectedIndex]));Notify("Saved. Result mode applies to new calls; catalog on next launch.",Tone.Success);});
     }
 
     private async Task SaveTheme(string id)

@@ -30,7 +30,7 @@ internal sealed class ChatPane:UserControl
     private IReadOnlyList<BoardAgent> agents=[];
     private IReadOnlyList<BoardEvent> latest=[];
     private IReadOnlyDictionary<string,long> acks=new Dictionary<string,long>();
-    private string rendered="";
+    private string rendered="",conversationPaintKey="",avatarKey="";
     private bool switching,sending;
     private int olderOffset,hot=-1;
     private long baseline;
@@ -86,9 +86,10 @@ internal sealed class ChatPane:UserControl
             baseline=events.Count>0?events.Max(e=>e.Sequence):0;
         }
         room=nextRoom;latest=events;acks=acknowledged;
-        if(roomChanged||!agents.SequenceEqual(nextAgents))
+        bool membersChanged=roomChanged||!agents.Select(a=>(a.Id,a.Name,a.Role)).SequenceEqual(nextAgents.Select(a=>(a.Id,a.Name,a.Role)));
+        agents=nextAgents;
+        if(membersChanged)
         {
-            agents=nextAgents;
             if(current is not null&&agents.All(a=>a.Id!=current))current=null;
             RebuildConversations();
             if(roomChanged)input.Text=drafts.GetValueOrDefault(Key(current),"");
@@ -164,7 +165,8 @@ internal sealed class ChatPane:UserControl
             if(max>0&&(!lastRead.TryGetValue(Key(current),out var seen)||seen<max))lastRead[Key(current)]=max;
         }
         UnreadTotal=recipients.Sum(r=>Unread(r.Id));
-        conversations.Invalidate();
+        var key=string.Join("|",recipients.Select(r=>r.Id+":"+Unread(r.Id)))+"/"+string.Join("|",agents.Select(a=>a.Id+":"+Fmt.Presence(a.LastSeenAt).Tone));
+        if(key!=conversationPaintKey){conversationPaintKey=key;conversations.Invalidate();}
     }
     private void UpdateHeader()
     {
@@ -179,7 +181,8 @@ internal sealed class ChatPane:UserControl
             title.Text=a?.Name??current;title.ForeColor=AgentColors.For(current);
             subtitle.Text=a is null?"Private conversation":$"{Fmt.Role(a.Role)}  ·  {Fmt.Presence(a.LastSeenAt).Label}  ·  last seen {Fmt.Ago(a.LastSeenAt)}  ·  private to you and {a.Name}";
         }
-        avatar.Invalidate();
+        var key=(current??"everyone")+":"+title.Text;
+        if(key!=avatarKey){avatarKey=key;avatar.Invalidate();}
     }
     private void PaintAvatar(object? sender,PaintEventArgs e)
     {

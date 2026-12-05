@@ -105,7 +105,7 @@ internal sealed partial class MainWindow
             states[w.Path]=pending.Contains(w.Path)?("Removal pending",Tone.Warning):!Directory.Exists(w.Path)?("Missing",Tone.Danger):
                 Same(w.Path,Host.Config.DefaultWorkspace)?("Default",Tone.Accent):("Available",Tone.Success);
         workspaceStates=states;
-        workspaceList.SetRows(snapshot.Workspaces,w=>w.Path);workspaceList.Invalidate();
+        workspaceList.SetRows(snapshot.Workspaces,w=>w.Path);
         ShowWorkspace();
     }
     private void ShowWorkspace()
@@ -208,10 +208,10 @@ internal sealed partial class MainWindow
             MenuEntry.Separator,
             new MenuEntry("Revoke access…","close",()=>_=RevokeAgent(),Kind:ButtonKind.Danger,Blocked:TeamBlocked,Tip:"Invalidate the current attachment; work and history remain"));
         var detail=DetailPanel(Theme.Wrap(teamDetails),teamMessageButton,teamPermissionsButton,resumeButton,more);
-        return Page("Agents","Named agents on this room's board. A name is an identity, not proof that its AI chat is active.",SplitView(list,detail,560),InviteButton("Invite agent"));
+        return Page("Agents","Manage team members, current work and permissions. Direct connections do not require a named identity.",SplitView(list,detail,460),Theme.Button("Connect",OpenConnections,"invite",ButtonKind.Primary));
     }
     private string? TeamBlocked()=>teamList?.Current is null?"Select an agent first.":snapshot.Room is null?"Select a room first.":null;
-    private void UpdateTeam(){if(teamList is null)return;teamList.SetRows(snapshot.Agents,a=>a.Id);teamList.Invalidate();ShowAgent();}
+    private void UpdateTeam(){if(teamList is null)return;teamList.SetRows(snapshot.Agents,a=>a.Id);if(teamList.Current is null&&teamList.Rows.Count>0)teamList.SelectedIndices.Add(0);ShowAgent();}
     private void ShowAgent()
     {
         if(teamDetails is null)return;
@@ -370,7 +370,11 @@ internal sealed partial class MainWindow
     {
         if(taskDetails is null)return;
         var t=SelectedTask;
-        if(taskLayout is not null)taskLayout.ColumnStyles[1].Width=t is null?0:Math.Min(Theme.Dpi(360),Math.Max(Theme.Dpi(260),taskLayout.Width/3));
+        if(taskLayout is not null)
+        {
+            var width=t is null?0:Math.Min(Theme.Dpi(360),Math.Max(Theme.Dpi(260),taskLayout.Width/3));
+            if(taskLayout.ColumnStyles[1].Width!=width)taskLayout.ColumnStyles[1].Width=width;
+        }
         if(taskDetailHost is not null)taskDetailHost.Visible=t is not null;
         string? none=snapshot.Room is null?"Select a room first.":t is null?"Select a task first.":null;
         if(taskAssignButton is not null)taskAssignButton.BlockedReason=none??(t!.Status=="done"?"Reopen the task before assigning it.":null);
@@ -409,7 +413,7 @@ internal sealed partial class MainWindow
     {
         if(host is null)return;
         if(snapshot.Room is null){SetStatus("Create or select a room first.",Tone.Warning);return;}
-        var values=Dialogs.Fields(this,"Create task",("Title","",180,false),("Details","",4000,true),("Work area (optional)","",240,false));
+        var values=Dialogs.Fields(this,"Create task",("What needs doing?","",180,false),("Details and success criteria","",4000,true),("Limit to a folder (optional)","",240,false));
         if(values is null)return;
         await RunAction(async()=>{
             var room=RequireRoom();
@@ -485,7 +489,6 @@ internal sealed partial class MainWindow
             if(editList.Current is null&&editList.Rows.Count>0)editList.SelectedIndices.Add(0);
         }
         finally{updatingEditRows=false;}
-        editList.Invalidate();
         QueueEditPreview();UpdateEditActions();
     }
 
@@ -654,7 +657,7 @@ internal sealed partial class MainWindow
             if(candidateList.Current is null&&candidateList.Rows.Count>0)candidateList.SelectedIndices.Add(0);
         }
         finally{updatingCandidateRows=false;}
-        candidateList.Invalidate();QueueCandidatePreview();UpdateCandidateActions();
+        QueueCandidatePreview();UpdateCandidateActions();
     }
     private void QueueCandidatePreview(bool force=false)
     {

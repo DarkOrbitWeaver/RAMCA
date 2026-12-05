@@ -484,7 +484,27 @@ internal sealed class ConnectionDialog:Form
             return workspace is null ? "Select a trusted workspace first." : null;
         }
 
-        options.Controls.Add(Theme.Section("Connect using a temporary invitation"));
+        options.Controls.Add(Theme.Section("ChatGPT"));
+        bool configured = ChatGptTunnelSetup.IsConfigured(host.Paths);
+        string tunnelDescription;
+        if (!configured)
+        {
+            tunnelDescription = "Optional — use an existing OpenAI tunnel ID and runtime key.";
+        }
+        else if (host.Tunnel.IsRunning)
+        {
+            tunnelDescription = "Tunnel process running. Test your assistant to confirm connectivity.";
+        }
+        else
+        {
+            tunnelDescription = "Configured · not running.";
+        }
+        Option("lock", Tone.Neutral, "Private ChatGPT tunnel", tunnelDescription,
+            configured && host.Tunnel.IsRunning ? "Connection details" : configured ? "Start" : "Set up…", StartPrivate, ButtonKind.Secondary,
+            "Private MCP connection using an OpenAI tunnel.");
+        if(configured) Option("settings",Tone.Neutral,"Change tunnel credentials","Use a new tunnel ID or runtime key. This restarts the private connection.","Edit…",ChangePrivate,ButtonKind.Secondary,"Replace saved tunnel configuration");
+
+        options.Controls.Add(Theme.Section("Other AI assistants · temporary invitations"));
         Option("team", Tone.Accent, "Collaborative team",
             "Multiple assistants with names, tasks, messages and change review.",
             "Copy invite", () => Share(true), ButtonKind.Primary,
@@ -494,31 +514,13 @@ internal sealed class ConnectionDialog:Form
             "Copy invite", () => Share(false), ButtonKind.Secondary,
             "Verified HTTPS invitation with a temporary key (Ctrl+Shift+I)", NeedWorkspace);
 
-        options.Controls.Add(Theme.Section("Direct connections"));
+        options.Controls.Add(Theme.Section("Local clients"));
         Option("file", Tone.Neutral, "Local setup instructions",
             "Secret-free MCP / HTTP configuration and tool discovery for local clients.",
             "Copy", CopyLocal, ButtonKind.Secondary, "Contains no credentials");
         Option("link", Tone.Neutral, "Local MCP endpoint",
             host.BoundLocalUrl.TrimEnd('/') + "/mcp",
             "Copy", CopyEndpoint, ButtonKind.Secondary, "The actual bound endpoint");
-
-        bool configured = ChatGptTunnelSetup.IsConfigured(host.Paths);
-        string tunnelDescription;
-        if (!configured)
-        {
-            tunnelDescription = "Optional — use an existing OpenAI tunnel ID and runtime key.";
-        }
-        else if (host.Tunnel.IsRunning)
-        {
-            tunnelDescription = "Configured and running.";
-        }
-        else
-        {
-            tunnelDescription = "Configured · not running.";
-        }
-        Option("lock", Tone.Neutral, "Private ChatGPT tunnel", tunnelDescription,
-            configured ? "Start" : "Configure…", StartPrivate, ButtonKind.Secondary,
-            "Optional private tunnel for ChatGPT. Public invitations need no OpenAI account.");
 
         securityToggle = Theme.Button("Security & keys", ToggleSecurity, "chevron-right", ButtonKind.Ghost, "Owner key, rotation and revocation");
         securityToggle.Margin = new Padding(0, 16, 0, 6);
@@ -776,6 +778,22 @@ internal sealed class ConnectionDialog:Form
         });
     }
 
+    private async void ChangePrivate()
+    {
+        if(busy)return;
+        using var dialog=new PrivateTunnelDialog(ChatGptTunnelSetup.Load(host.Paths)?.TunnelId);
+        if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+        var id=dialog.TunnelId;var key=dialog.RuntimeKey;dialog.ClearKey();
+        if(!Dialogs.Confirm(this,"Replace private connection?","The private ChatGPT tunnel will restart. Existing public invitations are unaffected.","Save and reconnect",Tone.Warning))return;
+        await Run(async()=>
+        {
+            await ChatGptTunnelSetup.ConfigureAsync(host.Paths,id,key,cancel.Token);
+            await Task.Run(()=>host.Tunnel.Stop());
+            var started=await host.Tunnel.StartChatGptIfConfiguredAsync(host.BoundLocalUrl,cancel.Token);
+            SetState(started?"Tunnel process started. Test a ChatGPT tool call to confirm.":"Credentials saved; process did not start.",started?Tone.Success:Tone.Warning);
+        });
+    }
+
     private async void StartPrivate()
     {
         if (busy)
@@ -783,6 +801,12 @@ internal sealed class ConnectionDialog:Form
             return;
         }
 
+        if (host.Tunnel.IsRunning && ChatGptTunnelSetup.IsConfigured(host.Paths))
+        {
+            using var details=Dialogs.Window("Private ChatGPT connection",new Size(620,400));
+            var text=Theme.Reader();text.Text="The private tunnel process is running. This does not prove ChatGPT is connected.\n\nIn ChatGPT, add or select your custom MCP plugin, choose Tunnel, and select the configured tunnel ID. Use No authentication for RAMCA’s private endpoint. Test with workspace_list.\n\nTunnel: "+ChatGptTunnelSetup.Load(host.Paths)?.TunnelId;
+            details.Controls.Add(Theme.Wrap(text,16));details.ShowDialog(this);return;
+        }
         if (!ChatGptTunnelSetup.IsConfigured(host.Paths))
         {
             using var dialog = new PrivateTunnelDialog();
@@ -801,7 +825,7 @@ internal sealed class ConnectionDialog:Form
                 bool started = await host.Tunnel.StartChatGptIfConfiguredAsync(host.BoundLocalUrl, cancel.Token);
                 if (started)
                 {
-                    SetState("Private tunnel started. Select the tunnel in ChatGPT.", Tone.Success);
+                    SetState("Tunnel process started. Select the tunnel in ChatGPT and test a tool call.", Tone.Success);
                 }
                 else
                 {
@@ -816,7 +840,7 @@ internal sealed class ConnectionDialog:Form
             bool started = await host.Tunnel.StartChatGptIfConfiguredAsync(host.BoundLocalUrl, cancel.Token);
             if (started)
             {
-                SetState("Configured private tunnel started.", Tone.Success);
+                SetState("Tunnel process started. Test a tool call to confirm connectivity.", Tone.Success);
             }
             else
             {

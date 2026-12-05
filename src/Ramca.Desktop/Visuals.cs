@@ -619,6 +619,7 @@ internal sealed class RamcaButton : Button
         get => tip;
         set
         {
+            if (tip == value) return;
             tip = value;
             RefreshTip();
         }
@@ -1223,6 +1224,7 @@ internal sealed class DataList<T> : ListView
     internal DataList(Func<T, string[]> fields, params (string Header, int Width)[] columns)
     {
         this.fields = fields;
+        DoubleBuffered = true;
         Dock = DockStyle.Fill;
         View = View.Details;
         VirtualMode = true;
@@ -1390,22 +1392,17 @@ internal sealed class DataList<T> : ListView
 
         var current = Current;
         var previousKey = current is null ? null : key(current);
+        int oldIndex = SelectedIndices.Count > 0 ? SelectedIndices[0] : -1;
+        int newIndex = previousKey is null ? -1 : Enumerable.Range(0, next.Count).FirstOrDefault(i => key(next[i]) == previousKey, -1);
         BeginUpdate();
         try
         {
             rows = next;
-            VirtualListSize = rows.Count;
-            SelectedIndices.Clear();
-            if (previousKey is not null)
+            if (VirtualListSize != rows.Count) VirtualListSize = rows.Count;
+            if (oldIndex != newIndex || (newIndex >= 0 && !SelectedIndices.Contains(newIndex)))
             {
-                for (int i = 0; i < rows.Count; i++)
-                {
-                    if (key(rows[i]) == previousKey)
-                    {
-                        SelectedIndices.Add(i);
-                        break;
-                    }
-                }
+                SelectedIndices.Clear();
+                if (newIndex >= 0) SelectedIndices.Add(newIndex);
             }
             hot = -1;
             Invalidate();

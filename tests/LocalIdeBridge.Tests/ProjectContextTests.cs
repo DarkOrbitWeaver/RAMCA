@@ -51,7 +51,8 @@ public sealed class ProjectContextTests
         {
             "ProjectSettings/ProjectVersion.txt", "Packages/manifest.json", "Library/cache.csproj",
             "publish/generated.csproj", "pyproject.toml", "Cargo.toml", "Game.uproject",
-            "project.godot", ".ramca/recipes/unity.test.json"
+            "project.godot", ".ramca/recipes/unity.test.json", "Assets/Scenes/World.unity",
+            "Source/Game.Build.cs", "World.tscn"
         })
         {
             var full = Path.Combine(sb.WorkspaceDir, file);
@@ -65,6 +66,8 @@ public sealed class ProjectContextTests
             Assert.Contains(kind, data.GetProperty("projectKinds").ToString());
         Assert.Contains("Packages/manifest.json", data.GetProperty("manifests").ToString());
         Assert.Contains("unity.test", data.GetProperty("recipes").ToString());
+        Assert.Contains("Assets/Scenes/World.unity", data.GetProperty("engineEntries").ToString());
+        Assert.Contains("Source/Game.Build.cs", data.GetProperty("engineEntries").ToString());
         Assert.DoesNotContain("Library/cache.csproj", data.ToString());
         Assert.DoesNotContain("publish/generated.csproj", data.ToString());
     }
@@ -78,5 +81,48 @@ public sealed class ProjectContextTests
         var data = JsonSerializer.SerializeToElement(result.Data, AppConfig.JsonOptions);
         Assert.Contains("workspace_list", data.GetProperty("timings").ToString());
         Assert.DoesNotContain("create_file", data.GetProperty("timings").ToString());
+    }
+
+    [Fact]
+    public async Task CrossLanguageDeclarationFallbackHonorsKindAndLabelsHeuristics()
+    {
+        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        await File.WriteAllTextAsync(Path.Combine(sb.WorkspaceDir,"agent.rs"),"pub struct Agent {}\npub fn update_agent() {}");
+        await File.WriteAllTextAsync(Path.Combine(sb.WorkspaceDir,"player.gd"),"class_name Player\nfunc update_player():\n    pass");
+        await File.WriteAllTextAsync(Path.Combine(sb.WorkspaceDir,"game.go"),"func (p *Player) update_game() {}");
+        var result = await sb.Host.Registry.InvokeAsync("symbol_search",new JsonObject{["query"]="*",["kind"]="method"});
+        Assert.True(result.Success,result.ErrorMessage);
+        var json=JsonSerializer.SerializeToElement(result.Data,AppConfig.JsonOptions).ToString();
+        Assert.Contains("update_agent",json);Assert.Contains("update_player",json);Assert.Contains("update_game",json);
+        Assert.DoesNotContain("\"name\": \"Agent\"",json);
+        Assert.Contains("text-fallback",json);
+    }
+
+    [Fact]
+    public async Task ConditionalContextOmitsUnchangedMetadataAndReturnsChangedHandoff()
+    {
+        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        var folder = Path.Combine(sb.WorkspaceDir, ".ramca");
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, "handoff.md");
+        await File.WriteAllTextAsync(path, "Next: test collision handling.");
+        async Task<JsonElement> Context(string? version = null)
+        {
+            var result = await sb.Host.Registry.InvokeAsync("project_context",
+                new JsonObject { ["includeHandoff"] = true, ["ifVersion"] = version });
+            Assert.True(result.Success, result.ErrorMessage);
+            return JsonSerializer.SerializeToElement(result.Data, AppConfig.JsonOptions);
+        }
+        var first = await Context();
+        Assert.Contains("test collision handling", first.GetProperty("handoff").ToString());
+        var version = first.GetProperty("contextVersion").GetString();
+        var second = await Context(version);
+        Assert.True(second.GetProperty("unchanged").GetBoolean());
+        Assert.False(second.TryGetProperty("tree", out _));
+        await File.WriteAllTextAsync(path, "Next: verify the build.");
+        var third = await Context(version);
+        Assert.False(third.GetProperty("unchanged").GetBoolean());
+        Assert.Contains("verify the build", third.GetProperty("handoff").ToString());
+        Assert.NotEqual(version, third.GetProperty("contextVersion").GetString());
     }
 }

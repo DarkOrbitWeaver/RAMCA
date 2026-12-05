@@ -1124,12 +1124,7 @@ internal sealed class TaskColumn : Panel
     internal void SetTasks(IReadOnlyList<BoardTask> next)
     {
         empty.Visible = next.Count == 0;
-        if (tasks.SequenceEqual(next))
-        {
-            list.Invalidate();
-            header.Invalidate();
-            return;
-        }
+        if (tasks.SequenceEqual(next)) return;
 
         string? selectedId = Current?.Id;
         suppress = true;
