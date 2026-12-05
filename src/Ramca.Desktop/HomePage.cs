@@ -263,7 +263,7 @@ internal sealed partial class MainWindow
         [
             new("agents", "team", "Agents", $"{activeAgents}/{state.Agents.Length}", agentsHint, agentsTone, "Team", "Registered agents. Active = seen in the last 3 minutes."),
             new("tasks", "board", "Tasks", (openTasks + progressTasks + blockedTasks).ToString(), tasksHint, tasksTone, "Tasks", "Open, in-progress and blocked tasks in this room"),
-            new("changes", "diff", "Changes · 24h", edits.Length.ToString(), $"+{edits.Sum(edit => edit.LinesAdded)}  −{edits.Sum(edit => edit.LinesRemoved)} lines", Tone.Info, "Changes", "Journaled edits in the last 24 hours"),
+            new("changes", "diff", "Changes · 24h", edits.Length.ToString(), "Recorded file edits", Tone.Info, "Changes", "Journaled edits in the last 24 hours"),
             new("jobs", "play", "Running", runningJobs.ToString(), jobsHint, jobsTone, "Activity", "Queued and running jobs"),
             new("errors", "error", "Errors · 24h", errors.ToString(), errorsHint, errorsTone, "Activity", "Failed tool calls and jobs in the last 24 hours"),
             new("review", "branch", "To review", review.ToString(), reviewHint, reviewTone, "Candidates", "Candidates submitted for review and integration"),
@@ -433,7 +433,7 @@ internal sealed partial class MainWindow
             var detail = edit.RelativePath + (shared ? "" : "  ·  in candidate " + RelativeCandidate(edit.Workspace));
             items.Add(new("ed:" + edit.EditId, edit.CreatedAtUtc, FeedKind.Edit, edit.SessionId, AgentName(edit.SessionId), icon, edit.Reverted ? Tone.Muted : tone,
                 verb + " " + Path.GetFileName(edit.RelativePath), detail,
-                edit.Reverted ? "Reverted" : null, Tone.Muted, edit.Reverted ? -1 : edit.LinesAdded, edit.Reverted ? -1 : edit.LinesRemoved, edit));
+                edit.Reverted ? "Reverted" : null, Tone.Muted, !edit.Reverted && verifiedEditCounts.TryGetValue(edit.EditId,out var counts) ? counts.Added : -1, !edit.Reverted && verifiedEditCounts.TryGetValue(edit.EditId,out counts) ? counts.Removed : -1, edit));
         }
 
         foreach (var call in state.Calls)
@@ -573,7 +573,7 @@ internal sealed partial class MainWindow
             var edits = state.Edits.Where(edit => edit.SessionId == agent.Id && !edit.Reverted).ToArray();
             var task = state.Tasks.Where(t => t.OwnerId == agent.Id && t.Status == "in_progress").Select(t => t.Title).FirstOrDefault()
                 ?? state.Tasks.Where(t => t.OwnerId == agent.Id && t.Status != "done").Select(t => t.Title).FirstOrDefault();
-            var summary = new AgentSummary(agent, task, edits.Length, edits.Sum(edit => edit.LinesAdded), edits.Sum(edit => edit.LinesRemoved),
+            var summary = new AgentSummary(agent, task, edits.Length,
                 state.Jobs.Count(job => job.SessionId == agent.Id && job.Status is "running" or "queued"),
                 state.Calls.Count(call => call.SessionId == agent.Id && !call.Success && call.CreatedAtUtc >= since),
                 feed.Where(feedItem => feedItem.ActorId == agent.Id).Take(4).ToArray());

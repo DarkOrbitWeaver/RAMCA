@@ -659,6 +659,8 @@ internal sealed partial class MainWindow:Form
         {
             if(startTask is not null)await startTask;
             if(refreshTask is not null)await refreshTask;
+            if(editPreviewTask is not null)await editPreviewTask;
+            if(candidatePreviewTask is not null)await candidatePreviewTask;
             if(actionTask is not null){try{await actionTask;}catch{}}
             if(consoleTask is not null){try{await consoleTask;}catch{}}
             if(host is not null)

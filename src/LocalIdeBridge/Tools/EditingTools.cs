@@ -226,7 +226,7 @@ public static partial class EditingTools
                 Encoding encoding = new UTF8Encoding(false);
                 var targetNewLine = OperatingSystem.IsWindows() ? "\r\n" : "\n";
                 var beforeSha = "none";
-                var oldLineCount = 0;
+                string[] oldLines = [];
                 string? backupPath = null;
                 var editId = NewEditId();
 
@@ -242,7 +242,7 @@ public static partial class EditingTools
                     encoding = current.Encoding;
                     targetNewLine = current.NewLine;
                     beforeSha = current.Sha256;
-                    oldLineCount = current.Lines.Length;
+                    oldLines = current.Lines;
                     backupPath = SaveBackupBytes(paths, ctx.SessionId, editId, full);
                 }
 
@@ -251,7 +251,7 @@ public static partial class EditingTools
 
                 var normalized = NormalizeLineEndings(content, targetNewLine);
                 var afterSha = Convert.ToHexStringLower(SHA256.HashData(EncodeText(normalized, encoding)));
-                var newLineCount = CountLines(normalized);
+                var (newLineCount, oldLineCount) = CountChangedLines(oldLines, SplitLinesNoEnding(normalized));
                 var rel = guard.GetRelativePathUnix(ws, full);
                 var transactionResult = CommitSingleFileEdit(paths, guard, db, ctx.SessionId, ws, rel, full,
                     editId, existed ? "overwrite_file" : "create_file", beforeSha, afterSha,
@@ -349,8 +349,7 @@ public static partial class EditingTools
                 var backupPath = SaveBackupBytes(paths, ctx.SessionId, editId, full);
                 var afterSha = Convert.ToHexStringLower(SHA256.HashData(EncodeText(joined, current.Encoding)));
                 var rel = guard.GetRelativePathUnix(ws, full);
-                var removed = end - start + 1;
-                var added = replacementLines.Length;
+                var (added, removed) = CountChangedLines(current.Lines, updated);
                 var transactionResult = CommitSingleFileEdit(paths, guard, db, ctx.SessionId, ws, rel, full,
                     editId, "replace_range", current.Sha256, afterSha, backupPath, true, added, removed,
                     () => PortablePaths.AtomicWriteAllText(full, joined, current.Encoding,current.Sha256));
@@ -1047,7 +1046,7 @@ public static partial class EditingTools
         yield return new ToolDefinition(
             Name: "inspect_diff",
             Category: "editing",
-            Description: "Lazy-loads a unified diff for a recorded editId (before vs current file) or lists recent session edits.",
+            Description: "Show a recorded edit’s verified before/after diff when available; explicitly labels before-vs-current fallback. Omit editId for recent edits.",
             IsReadOnly: true,
             IsIdempotent: true,
             SideEffects: "None.",
@@ -1082,29 +1081,68 @@ public static partial class EditingTools
 
                 var full = guard.ResolvePath(edit.RelativePath);
                 var backupPath = edit.BackupFilePath is null ? null : ResolveBackupPath(paths, edit);
-                var beforeExists = backupPath is not null && File.Exists(backupPath)&&string.Equals(ComputeFileSha256(backupPath),edit.BeforeSha256,StringComparison.OrdinalIgnoreCase);
                 var afterExists = File.Exists(full);
-
-                // A deleted file can be much larger than the text editor's 8 MiB cap.
-                // Don't report an error or invent a text diff for binary snapshots.
-                var canReadText = (!edit.ExistedBefore||beforeExists) && (!beforeExists || new FileInfo(backupPath!).Length <= MaxEditableFileBytes) &&
-                                  (!afterExists || new FileInfo(full).Length <= MaxEditableFileBytes);
-                string? diff = null;
-                if (canReadText)
+                LoadedTextFile? before = null, current = null, after = null;
+                string? diff = null, note = null;
+                int? added = null, removed = null;
+                bool exact = false, currentMatches = false;
+                var comparison = "unavailable";
+                try
                 {
-                    try
+                    if (edit.ExistedBefore && backupPath is not null && File.Exists(backupPath) &&
+                        new FileInfo(backupPath).Length <= MaxEditableFileBytes)
                     {
-                        var oldLines = beforeExists ? LoadTextFile(backupPath!).Lines : [];
-                        var curLines = afterExists ? LoadTextFile(full).Lines : [];
-                        diff = BuildCompactUnifiedDiff(edit.RelativePath, oldLines, curLines,Math.Clamp(args.OptionalInt("maxChars",4000),1000,24000));
+                        before = LoadTextFile(backupPath);
+                        if (!string.Equals(before.Sha256, edit.BeforeSha256, StringComparison.OrdinalIgnoreCase))
+                            before = null;
                     }
-                    catch (InvalidOperationException) { }
-                    catch (DecoderFallbackException) { }
+
+                    bool recordedDeletion = edit.AfterSha256 is "deleted" or "none";
+                    if (afterExists && new FileInfo(full).Length <= MaxEditableFileBytes)
+                    {
+                        try { current = LoadTextFile(full); }
+                        catch (InvalidOperationException) { }
+                        catch (DecoderFallbackException) { }
+                    }
+                    currentMatches = recordedDeletion ? !afterExists :
+                        string.Equals(current?.Sha256, edit.AfterSha256, StringComparison.OrdinalIgnoreCase);
+
+                    if (!edit.ExistedBefore || before is not null)
+                    {
+                        after = currentMatches ? current : recordedDeletion ? null :
+                            FindVerifiedPreimage(paths, db, ws, edit.RelativePath, edit.AfterSha256);
+                        exact = recordedDeletion || after is not null;
+                        bool canCompare = exact || !afterExists || current is not null;
+                        if (canCompare)
+                        {
+                            if (!exact) after = current;
+                            comparison = exact ? "recorded_edit" : "before_vs_current";
+                            var oldLines = before?.Lines ?? [];
+                            var newLines = after?.Lines ?? [];
+                            var changes = FindDiffRanges(oldLines, newLines);
+                            added = changes.Sum(x => x.EndB - x.B);
+                            removed = changes.Sum(x => x.EndA - x.A);
+                            diff = BuildCompactUnifiedDiff(edit.RelativePath, oldLines, newLines,
+                                Math.Clamp(args.OptionalInt("maxChars", 4000), 1000, 24000), changes);
+                            if (added == 0 && removed == 0 &&
+                                !string.Equals(before?.Sha256, after?.Sha256, StringComparison.OrdinalIgnoreCase))
+                                note = "No text-line changes; bytes, encoding or line endings differ.";
+                            if (!exact)
+                                note = "Recorded postimage unavailable. This comparison includes any later changes, and is not attributable to this edit alone.";
+                            else if (!currentMatches)
+                                note = "Historical recorded edit. The current file has changed since this edit.";
+                        }
+                    }
                 }
+                catch (InvalidOperationException) { }
+                catch (DecoderFallbackException) { }
+                catch (IOException) { }
+
+                if (diff is null)
+                    note = "Text diff unavailable for binary, oversized, missing or unverified snapshot content.";
 
                 return Task.FromResult(ToolResult.Ok(
-                    diff is null ? $"Edit '{edit.EditId}' has binary or oversized content; showing checksums only."
-                                 : $"Computed diff for edit '{edit.EditId}' on '{edit.RelativePath}'.",
+                    diff is null ? "Text diff unavailable." : exact ? "Verified recorded edit." : "Before vs current file (not the recorded edit alone).",
                     new
                     {
                         edit.EditId,
@@ -1112,12 +1150,18 @@ public static partial class EditingTools
                         edit.Operation,
                         edit.BeforeSha256,
                         edit.AfterSha256,
-                        edit.LinesAdded,
-                        edit.LinesRemoved,
+                        linesAdded = added,
+                        linesRemoved = removed,
+                        journalLinesAdded = edit.LinesAdded,
+                        journalLinesRemoved = edit.LinesRemoved,
                         edit.Reverted,
+                        comparison,
+                        exact,
+                        currentMatchesRecordedAfter = currentMatches,
                         diffAvailable = diff is not null,
+                        diffTruncated = diff?.Contains("[diff preview truncated]", StringComparison.Ordinal) == true,
                         diff,
-                        note = diff is null ? "Text diff unavailable for binary, oversized or missing/corrupt backup content. Use saved SHA-256 and edit journal instead." : null
+                        note
                     }));
             });
 
@@ -1630,6 +1674,10 @@ public static partial class EditingTools
     }
 
     public static string BuildCompactUnifiedDiff(string relPath,IReadOnlyList<string> before,IReadOnlyList<string> after,int maxChars=4000)
+        => BuildCompactUnifiedDiff(relPath, before, after, maxChars, null);
+
+    private static string BuildCompactUnifiedDiff(string relPath,IReadOnlyList<string> before,IReadOnlyList<string> after,int maxChars,
+        List<(int A,int EndA,int B,int EndB)>? suppliedRanges)
     {
         var sb=new StringBuilder();
         var truncated=false;
@@ -1640,36 +1688,7 @@ public static partial class EditingTools
         }
         if(!Append("--- a/"+relPath)||!Append("+++ b/"+relPath))return "[diff preview truncated]";
         if(before.SequenceEqual(after))return sb.Append("(no changes)").ToString();
-        // Unique unchanged anchors identify disjoint changed regions. A reordered
-        // anchor is not guessed at; in that case show one conservative changed span.
-        static Dictionary<string,int> Index(IReadOnlyList<string> lines)
-        {
-            var map=new Dictionary<string,int>(StringComparer.Ordinal);
-            for(int i=0;i<lines.Count;i++)if(!map.TryAdd(lines[i],i))map[lines[i]]=-1;
-            return map;
-        }
-        var ranges=new List<(int A,int EndA,int B,int EndB)>();
-        int a=0,b=0;
-        void Gap(int ea,int eb)
-        {
-            while(a<ea&&b<eb&&before[a]==after[b]){a++;b++;}
-            while(ea>a&&eb>b&&before[ea-1]==after[eb-1]){ea--;eb--;}
-            if(a!=ea||b!=eb)ranges.Add((a,ea,b,eb));
-        }
-        if(before.Count<=150000&&after.Count<=150000)
-        {
-            var am=Index(before);var bm=Index(after);
-            bool reordered=false;
-            for(int k=0;k<before.Count;k++)
-            {
-                var line=before[k];
-                if(am[line]!=k||!bm.TryGetValue(line,out var n)||n<0)continue;
-                if(n<b){reordered=true;break;}
-                Gap(k,n);a=k+1;b=n+1;
-            }
-            if(reordered){ranges.Clear();a=b=0;}
-        }
-        Gap(before.Count,after.Count);
+        var ranges = suppliedRanges ?? FindDiffRanges(before, after);
         // Emit each change with at most two unchanged context lines. Avoid
         // overlapping context by grouping nearby regions into a single hunk.
         for(int n=0;n<ranges.Count&&!truncated;)
@@ -1694,7 +1713,7 @@ public static partial class EditingTools
             n=end;
         }
         if(truncated)sb.AppendLine("... [diff preview truncated]");
-        return sb.ToString().TrimEnd();
+        return sb.ToString().TrimEnd('\r', '\n');
     }
 
     private static string ResolveBackupPath(PortablePaths paths, EditJournalRecord edit)

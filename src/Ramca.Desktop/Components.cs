@@ -857,7 +857,7 @@ internal sealed class FeedList : ListBox
     }
 }
 
-internal sealed record AgentSummary(BoardAgent Agent, string? Task, int Edits, int Added, int Removed, int ActiveJobs, int Errors, FeedItem[] Recent);
+internal sealed record AgentSummary(BoardAgent Agent, string? Task, int Edits, int ActiveJobs, int Errors, FeedItem[] Recent);
 
 /// <summary>Collapsible, live agent card: presence, role, current task; expands to stats, recent work and quick actions.</summary>
 internal sealed class AgentCard : Control
@@ -1011,8 +1011,6 @@ internal sealed class AgentCard : Control
         }
 
         Segment(Fmt.Plural(Data.Edits, "edit"), Theme.Text, Theme.SmallBold);
-        Segment("+" + Data.Added, Theme.AddedText, Theme.SmallBold);
-        Segment("−" + Data.Removed, Theme.RemovedText, Theme.SmallBold);
         Segment(Fmt.Plural(Data.ActiveJobs, "active job"), Data.ActiveJobs > 0 ? Theme.AccentText : Theme.Muted, Theme.SmallBold);
         Segment(Fmt.Plural(Data.Errors, "error"), Data.Errors > 0 ? Theme.ErrorText : Theme.Muted, Theme.SmallBold);
 

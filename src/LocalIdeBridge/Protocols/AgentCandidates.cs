@@ -76,13 +76,15 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
         return All().Where(c=>Same(c.Workspace,root)).ToArray();
     }
 
-    public async Task<string> ReviewForSupervisorAsync(string workspace,string candidateId,CancellationToken ct=default)
+    public async Task<string> ReviewForSupervisorAsync(string workspace,string candidateId,CancellationToken ct=default,string? expectedCommit=null)
     {
         var root=guard.ResolveTrustedWorkspace(workspace);
 
         var record=Require(candidateId);
         if(!Same(record.Workspace,root)||record.SubmittedCommit is null)
             throw new InvalidOperationException("No submitted proposal in this workspace.");
+        if(expectedCommit is not null&&!string.Equals(record.SubmittedCommit,expectedCommit,StringComparison.Ordinal))
+            throw new InvalidOperationException("The proposal changed. Refresh before reviewing.");
         var diff=await Git(root,["diff","--no-color","--no-ext-diff","--no-textconv",record.BaseCommit,record.SubmittedCommit],ct,512000);
         if(diff.ExitCode!=0||diff.StdoutCaptureTruncated||diff.StdoutCapture is null)
             throw new IOException("Candidate diff unavailable or exceeds the bounded review limit. Request a file-scoped review from the coordinator.");

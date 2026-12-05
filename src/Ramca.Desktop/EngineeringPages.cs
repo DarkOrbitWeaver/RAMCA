@@ -25,6 +25,12 @@ internal sealed partial class MainWindow
     private readonly HashSet<string> policyLoading=new();
     private Dictionary<string,(string Label,Tone Tone)> workspaceStates=new(StringComparer.OrdinalIgnoreCase);
     private string changesMode="all";
+    private bool updatingEditRows;
+    private Task? editPreviewTask, candidatePreviewTask;
+    private int candidatePreviewVersion;
+    private bool updatingCandidateRows;
+    private int editPreviewVersion;
+    private readonly Dictionary<string,(int Added,int Removed)> verifiedEditCounts = new();
     private string? selectedTaskId,selectedEditId,selectedCandidateId,gitReport,gitReportPath;
     private static readonly (string Status,string Title,Tone Tone,string Empty)[] TaskLanes=
     [
@@ -229,7 +235,7 @@ internal sealed partial class MainWindow
             x.Section("Current work");
             if(tasks.Length==0)x.Note("No tasks assigned.");
             foreach(var t in tasks){var (label,taskTone)=Fmt.TaskStatus(t.Status);x.Bullet(t.Title+"  —  "+label,Theme.ToneText(taskTone));}
-            x.Section("Activity").Field("Edits",$"{edits.Length}   (+{edits.Sum(e=>e.LinesAdded)}  −{edits.Sum(e=>e.LinesRemoved)})")
+            x.Section("Activity").Field("Edits",edits.Length.ToString())
                 .Field("Active jobs",jobs.ToString()).Field("Errors",errors.ToString(),errors>0?Theme.ErrorText:null);
             x.Section("Authority").Line(Fmt.RoleDescription(a.Role));
             x.Section("Permissions");
@@ -423,8 +429,8 @@ internal sealed partial class MainWindow
     // ───────────── Changes ─────────────
     private Control CreateChanges()
     {
-        var list=new DataList<EditJournalRecord>(e=>[e.RelativePath,AgentName(e.SessionId),e.Reverted?"Reverted":$"+{e.LinesAdded}  −{e.LinesRemoved}",Fmt.Ago(e.CreatedAtUtc)],
-            ("File",280),("Agent",140),("Change",110),("When",90));
+        var list=new DataList<EditJournalRecord>(e=>[e.RelativePath,AgentName(e.SessionId),EditChangeLabel(e),Fmt.Ago(e.CreatedAtUtc)],
+            ("File",220),("Agent",82),("Change",94),("When",72));
         editList=list;
         list.Style=(e,col)=>{
             var op=Fmt.EditOperation(e.Operation);
@@ -449,32 +455,100 @@ internal sealed partial class MainWindow
         changeChips["all"].Selected=true;
         var filterRow=Theme.Cols(-1,Theme.Auto);filterRow.BackColor=Theme.Panel;filterRow.Controls.Add(filter,0,0);filterRow.Controls.Add(chips,1,0);
         var left=Theme.Rows(44,-1);left.BackColor=Theme.Panel;left.Controls.Add(filterRow,0,0);left.Controls.Add(list,0,1);
-        var diff=new DiffPane("Select an edit, then choose Inspect diff (or double-click the row) to compare the recorded before-state with the current file.");
+        var diff=new DiffPane("Choose an edit to see its changes.");
         editDiff=diff;
-        list.SelectedIndexChanged+=(_,_)=>{
-            if(list.Current is {} e&&selectedEditId!=e.EditId)
-            {
-                selectedEditId=e.EditId;
-                diff.Clear(e.RelativePath+"\n"+AgentName(e.SessionId)+"  ·  "+e.Operation+"  ·  "+Fmt.Stamp(e.CreatedAtUtc)+"\n"+RelativeCandidate(e.Workspace)+"\n\nChoose Inspect diff to load the comparison.");
-            }
-            UpdateEditActions();
-        };
-        list.ItemActivate+=(_,_)=>_=InspectEdit();
-        reviewEditButton=Theme.Button("Inspect diff",()=>_=InspectEdit(),"eye",ButtonKind.Primary,"Compare the recorded before-state with the current file (double-click a row)");
+        list.SelectedIndexChanged+=(_,_)=>{if(!updatingEditRows)QueueEditPreview();UpdateEditActions();};
+        reviewEditButton=Theme.Button("Refresh",()=>QueueEditPreview(true),"refresh",ButtonKind.Ghost,"Reload the selected edit");
         undoButton=Theme.Button("Undo edit…",()=>_=UndoEdit(),"undo",ButtonKind.Danger,"Restore the recorded snapshot after hash verification and an exact preview");
         return Page("Changes","Review applied edits or proposals before integration.",
-            SplitView(left,DetailPanel(diff,reviewEditButton,undoButton),480),
+            SplitView(left,DetailPanel(diff,undoButton,reviewEditButton),440),
             Theme.Button("Proposed changes",()=>Navigate("Candidates"),"branch",ButtonKind.Secondary,"Review isolated work submitted by agents"));
+    }
+    private string EditChangeLabel(EditJournalRecord edit)
+    {
+        if(edit.Reverted)return "Reverted";
+        return verifiedEditCounts.TryGetValue(edit.EditId,out var count)
+            ? $"+{count.Added}  −{count.Removed}"
+            : edit.Operation switch { "create_file" or "patch_create" => "Created",
+                "delete_file" or "patch_delete" => "Deleted", "rename_source" or "rename_destination" => "Renamed", _ => "Edited" };
     }
     private void UpdateEdits()
     {
         if(editList is null)return;
         var f=editFilter?.Text??"";
-        editList.SetRows(snapshot.Edits
-            .Where(e=>changesMode switch{"live"=>!e.Reverted,"reverted"=>e.Reverted,_=>true})
-            .Where(e=>f.Length==0||($"{e.RelativePath} {AgentName(e.SessionId)} {e.Operation}").Contains(f,StringComparison.OrdinalIgnoreCase)).ToArray(),e=>e.EditId);
+        updatingEditRows=true;
+        try
+        {
+            editList.SetRows(snapshot.Edits
+                .Where(e=>changesMode switch{"live"=>!e.Reverted,"reverted"=>e.Reverted,_=>true})
+                .Where(e=>f.Length==0||($"{e.RelativePath} {AgentName(e.SessionId)} {e.Operation}").Contains(f,StringComparison.OrdinalIgnoreCase)).ToArray(),e=>e.EditId);
+            if(editList.Current is null&&editList.Rows.Count>0)editList.SelectedIndices.Add(0);
+        }
+        finally{updatingEditRows=false;}
         editList.Invalidate();
-        UpdateEditActions();
+        QueueEditPreview();UpdateEditActions();
+    }
+
+    private void QueueEditPreview(bool force=false)
+    {
+        if(closing||host is null||editDiff is null)return;
+        var edit=editList?.Current;
+        var key=edit is null?null:edit.EditId+":"+edit.Reverted;
+        if(!force&&selectedEditId==key)return;
+        selectedEditId=key;
+        editPreviewVersion++;
+        if(edit is null)editDiff.Clear("No edits match this view.");
+        else if(!Same(edit.Workspace,snapshot.Workspace))
+            editDiff.Clear("This edit is in an isolated proposal. Open Proposed changes to review it.");
+        else editDiff.Clear("Loading changes for "+edit.RelativePath+"…");
+        if(editPreviewTask is not {IsCompleted:false})
+            editPreviewTask=LoadSelectedEditAsync();
+    }
+
+    // One coalescing reader, not a modal action per click. A stale response
+    // cannot replace a more recently selected row.
+    private async Task LoadSelectedEditAsync()
+    {
+        while(!closing)
+        {
+            int version=editPreviewVersion;
+            try
+            {
+                await Task.Delay(85,lifetime.Token);
+                if(version!=editPreviewVersion)continue;
+                var edit=editList?.Current;
+                if(edit is null||!Same(edit.Workspace,snapshot.Workspace))return;
+                var result=await Invoke(edit.Workspace,"inspect_diff",new JsonObject{["editId"]=edit.EditId,["maxChars"]=24000});
+                if(version!=editPreviewVersion)continue;
+                if(closing)return;
+                var d=Data(result);
+                if(d?["diffAvailable"]?.GetValue<bool>()!=true)
+                {
+                    editDiff!.Clear(d?["note"]?.ToString()??"Text diff unavailable.");
+                    return;
+                }
+                bool exact=d?["exact"]?.GetValue<bool>()==true;
+                int? added=d?["linesAdded"]?.GetValue<int>();
+                int? removed=d?["linesRemoved"]?.GetValue<int>();
+                if(exact&&added.HasValue&&removed.HasValue)
+                {
+                    if(verifiedEditCounts.Count>=256)verifiedEditCounts.Clear();
+                    verifiedEditCounts[edit.EditId]=(added.Value,removed.Value);
+                    editList!.Invalidate();
+                }
+                var label=edit.RelativePath+"  ·  "+(exact?"Recorded edit":"Before vs current");
+                if(added.HasValue&&removed.HasValue)label+=$"  ·  +{added} −{removed}";
+                editDiff!.ShowDiff(d?["diff"]?.ToString()??"",label,d?["note"]?.ToString());
+                return;
+            }
+            catch(OperationCanceledException) when(closing){return;}
+            catch(Exception ex)
+            {
+                if(version!=editPreviewVersion)continue;
+                if(!closing)editDiff!.Clear("Could not load changes: "+Host.Credentials.Redact(ex.Message));
+                return;
+            }
+        }
     }
     private void UpdateEditActions()
     {
@@ -492,13 +566,6 @@ internal sealed partial class MainWindow
             ((e.Operation=="rename_source"&&x.Operation=="rename_destination"&&e.BeforeSha256==x.AfterSha256)||(e.Operation=="rename_destination"&&x.Operation=="rename_source"&&x.BeforeSha256==e.AfterSha256))).Take(2).ToArray();
         if(other.Length!=1)return null;return e.Operation=="rename_source"?(e,other[0]):(other[0],e);
     }
-    private Task<bool> InspectEdit()=>RunAction(async()=>{
-        var e=editList?.Current??throw new InvalidOperationException("Select an edit.");
-        if(!Same(e.Workspace,RequireWorkspace()))throw new InvalidOperationException("Use the candidate owner to inspect private work.");
-        var result=await Invoke(e.Workspace,"inspect_diff",new JsonObject{["editId"]=e.EditId,["maxChars"]=24000});
-        var d=Data(result);
-        if(editList.Current?.EditId==e.EditId)editDiff!.ShowDiff(d?["diff"]?.ToString()??result.Summary,e.RelativePath+" · before vs current (not an exact undo preview)");
-    });
     private async Task UndoEdit()
     {
         var e=editList?.Current;if(e is null||e.Reverted||!Same(e.Workspace,snapshot.Workspace))return;
@@ -512,7 +579,7 @@ internal sealed partial class MainWindow
                 var data=Data(preview);
                 expected=data?["currentSha256"]?.ToString()??throw new InvalidOperationException("No verified preview hash.");
                 var diff=data?["diff"]?.ToString()??"Binary or oversized content; exact checksums verified.";
-                if(!smoke&&!Dialogs.Confirm(this,"Undo this edit?",e.RelativePath+"\nCurrent: "+expected+"\nRestore: "+data?["restoredSha256"]+"\n\n"+diff,"Undo verified edit",Tone.Danger))return;
+                if(!smoke&&!ConfirmUndoPreview(e.RelativePath,diff,data?["selective"]?.GetValue<bool>()==true,expected,data?["restoredSha256"]?.ToString()))return;
             }
             else if(!smoke&&!Dialogs.Confirm(this,"Reverse complete rename?",pair.Value.Destination.RelativePath+" → "+pair.Value.Source.RelativePath+"\n\nBoth recorded paths and hashes must still match.","Undo rename",Tone.Danger))return;
             var result=pair is {} p?await Invoke(e.Workspace,"revert_rename",new JsonObject{["sourceEditId"]=p.Source.EditId,["destinationEditId"]=p.Destination.EditId},true):
@@ -520,6 +587,25 @@ internal sealed partial class MainWindow
             editDiff!.Clear(result.Summary);Notify(result.Summary,Tone.Success);
         });
     }
+    private bool ConfirmUndoPreview(string path,string patch,bool selective,string currentHash,string? restoredHash)
+    {
+        using var form=Dialogs.Window("Review undo",new Size(900,650));
+        var rows=Theme.Rows(60,-1,54);rows.Padding=new Padding(14);
+        var intro=Theme.Label(selective?"Only this edit will be reversed; later independent changes are retained.":"The recorded prior file state will be restored.",true);
+        intro.AutoSize=false;intro.Dock=DockStyle.Fill;
+        rows.Controls.Add(intro,0,0);
+        var preview=new DiffPane("");
+        preview.ShowDiff(patch,path+"  ·  Undo preview","Verified current and restored hashes. The file is checked again before applying.");
+        Theme.Tip(intro,"Current: "+currentHash+"\nRestore: "+restoredHash);
+        rows.Controls.Add(preview,0,1);
+        var actions=Theme.Flow();actions.FlowDirection=FlowDirection.RightToLeft;actions.Dock=DockStyle.Fill;
+        var yes=Theme.Button("Undo verified edit",()=>form.DialogResult=DialogResult.OK,"undo",ButtonKind.Danger);
+        var no=Theme.Button("Cancel",()=>form.DialogResult=DialogResult.Cancel,"",ButtonKind.Ghost);
+        actions.Controls.Add(yes);actions.Controls.Add(no);rows.Controls.Add(actions,0,2);
+        form.Controls.Add(rows);form.CancelButton=no;form.Shown+=(_,_)=>no.Focus();
+        return form.ShowDialog(this)==DialogResult.OK;
+    }
+
     internal async Task SmokeInspectAndUndo(string id)
     {
         Navigate("Changes");
@@ -527,7 +613,8 @@ internal sealed partial class MainWindow
         if(index<0)throw new InvalidOperationException("Journal edit missing from UI.");
         editList.SelectedIndices.Clear();editList.SelectedIndices.Add(index);
         if(reviewEditButton!.Blocked||undoButton!.Blocked)throw new InvalidOperationException("Edit actions unavailable.");
-        if(!await InspectEdit())throw new InvalidOperationException("Diff action failed.");
+        if(editPreviewTask is not null)await editPreviewTask;
+        if(editDiff?.HasDiff!=true)throw new InvalidOperationException("Selection did not automatically load the diff.");
         await UndoEdit();
     }
 
@@ -546,27 +633,67 @@ internal sealed partial class MainWindow
         };
         list.EmptyText="No candidates yet";list.EmptyHint="Agents create private candidate worktrees for isolated work, then submit an exact commit for review and your approval.";
         var diff=new DiffPane("Select a candidate. Submitted candidates can be reviewed here before integration.");candidateDiff=diff;
-        list.SelectedIndexChanged+=(_,_)=>{
-            var c=list.Current;
-            if(c is not null&&selectedCandidateId!=c.Id)
-            {
-                selectedCandidateId=c.Id;
-                diff.Clear($"{c.Title}\n{c.Username} · {Fmt.CandidateState(c.State).Label}\n\nBase: {c.BaseCommit}\nSubmitted: {c.SubmittedCommit??"Not submitted yet"}\n\nReported evidence (not independently verified):\n{c.Evidence??"None"}");
-            }
-            UpdateCandidateActions();
-        };
-        list.ItemActivate+=(_,_)=>_=ReviewCandidate();
-        candidateReviewButton=Theme.Button("Review diff",()=>_=ReviewCandidate(),"eye",ButtonKind.Primary,"Load the exact submitted diff (double-click a row)");
+        list.SelectedIndexChanged+=(_,_)=>{if(!updatingCandidateRows)QueueCandidatePreview();UpdateCandidateActions();};
+        candidateReviewButton=Theme.Button("Refresh",()=>QueueCandidatePreview(true),"refresh",ButtonKind.Ghost,"Reload the exact submitted diff");
         candidateIntegrateButton=Theme.Button("Integrate…",()=>_=IntegrateCandidate(),"merge",ButtonKind.Success,"Fast-forward main to the submitted commit after your local approval");
         candidateAskButton=Theme.Button("Ask Director",()=>_=AskCoordinator(),"chat",ButtonKind.Ghost,"Send the Director a private review or integration instruction");
-        var more=MoreButton(new MenuEntry("Archive checkout…","archive",()=>_=ArchiveCandidate(),Kind:ButtonKind.Danger,
+        var more=MoreButton(new MenuEntry("Proposal details","info",ShowCandidateDetails),MenuEntry.Separator,new MenuEntry("Archive checkout…","archive",()=>_=ArchiveCandidate(),Kind:ButtonKind.Danger,
             Blocked:()=>list.Current is null?"Select a candidate first.":null,Tip:"Remove a clean, integrated worktree; proposal history stays"));
         return Page("Proposed changes","Review submitted changes before adding them to your project.",
             SplitView(list,DetailPanel(diff,candidateReviewButton,candidateIntegrateButton,candidateAskButton,more),480),
             Theme.Button("Applied edits",()=>Navigate("Changes"),"diff",ButtonKind.Secondary,"Return to the edit journal"),
             Theme.Button("Review gate…",()=>_=ShowReviews(),"shield",ButtonKind.Secondary,"How many independent approvals, QA and Director reviews are required"));
     }
-    private void UpdateCandidates(){if(candidateList is null)return;candidateList.SetRows(snapshot.Candidates,c=>c.Id);candidateList.Invalidate();UpdateCandidateActions();}
+    private void UpdateCandidates()
+    {
+        if(candidateList is null)return;
+        updatingCandidateRows=true;
+        try
+        {
+            candidateList.SetRows(snapshot.Candidates,c=>c.Id);
+            if(candidateList.Current is null&&candidateList.Rows.Count>0)candidateList.SelectedIndices.Add(0);
+        }
+        finally{updatingCandidateRows=false;}
+        candidateList.Invalidate();QueueCandidatePreview();UpdateCandidateActions();
+    }
+    private void QueueCandidatePreview(bool force=false)
+    {
+        if(closing||host is null||candidateDiff is null)return;
+        var c=candidateList?.Current;
+        var key=c is null?null:c.Id+":"+c.SubmittedCommit+":"+c.State;
+        if(!force&&key==selectedCandidateId)return;
+        selectedCandidateId=key;candidatePreviewVersion++;
+        if(c is null)candidateDiff.Clear("No proposed changes selected.");
+        else if(c.SubmittedCommit is null)
+            candidateDiff.Clear(c.Title+"\n"+c.Username+" · "+Fmt.CandidateState(c.State).Label+"\n\nNo submitted commit to review yet.\n\nReported evidence (unverified):\n"+(c.Evidence??"None"));
+        else candidateDiff.Clear("Loading proposed changes…");
+        if(candidatePreviewTask is not {IsCompleted:false})candidatePreviewTask=LoadCandidatePreviewAsync();
+    }
+    private async Task LoadCandidatePreviewAsync()
+    {
+        while(!closing)
+        {
+            int version=candidatePreviewVersion;
+            try
+            {
+                await Task.Delay(85,lifetime.Token);
+                if(version!=candidatePreviewVersion)continue;
+                var c=candidateList?.Current;
+                if(c?.SubmittedCommit is null)return;
+                var patch=await Task.Run(()=>Host.Candidates.ReviewForSupervisorAsync(c.Workspace,c.Id,lifetime.Token,c.SubmittedCommit));
+                if(version!=candidatePreviewVersion)continue;
+                if(!closing)candidateDiff!.ShowDiff(patch,c.Title+"  ·  "+Fmt.Short(c.SubmittedCommit),"Submitted commit. Integration still requires review and local approval.");
+                return;
+            }
+            catch(OperationCanceledException) when(closing){return;}
+            catch(Exception ex)
+            {
+                if(version!=candidatePreviewVersion)continue;
+                if(!closing)candidateDiff!.Clear("Could not load proposed changes: "+Host.Credentials.Redact(ex.Message));
+                return;
+            }
+        }
+    }
     private void UpdateCandidateActions()
     {
         var c=candidateList?.Current;
@@ -576,12 +703,13 @@ internal sealed partial class MainWindow
             host is not null&&Host.Registry.IsPaused?"Resume writes before integrating.":null);
         if(candidateAskButton is not null)candidateAskButton.BlockedReason=none??(snapshot.Agents.All(a=>a.Role!="coordinator")?"No Director is registered in this room.":null);
     }
-    private Task<bool> ReviewCandidate()=>RunAction(async()=>{
-        var c=candidateList?.Current??throw new InvalidOperationException("Select a candidate.");
-        if(c.SubmittedCommit is null)throw new InvalidOperationException("This candidate has not been submitted yet.");
-        var diff=await Task.Run(()=>Host.Candidates.ReviewForSupervisorAsync(c.Workspace,c.Id,lifetime.Token));
-        if(candidateList.Current?.Id==c.Id)candidateDiff!.ShowDiff(diff,c.Title+" · "+c.SubmittedCommit);
-    });
+    private void ShowCandidateDetails()
+    {
+        if(candidateList?.Current is not {} c)return;
+        using var dialog=Dialogs.Window("Proposal details",new Size(720,550));
+        var details=Theme.Reader();details.Text=$"{c.Title}\n{c.Username} · {Fmt.CandidateState(c.State).Label}\n\nBase: {c.BaseCommit}\nSubmitted: {c.SubmittedCommit??"Not submitted"}\n\nReported evidence (not independently verified):\n{c.Evidence??"None"}";
+        dialog.Controls.Add(Theme.Wrap(details,16));dialog.ShowDialog(this);
+    }
     private async Task IntegrateCandidate()
     {
         var c=candidateList?.Current;
@@ -653,110 +781,274 @@ internal sealed partial class MainWindow
     }
 }
 
-/// <summary>Bounded diff viewer: unified or split with line numbers, hunk navigation and paging.</summary>
-internal sealed class DiffPane:UserControl
+/// <summary>Scrollable, numbered review with bounded pages for very large diffs.</summary>
+internal sealed class DiffPane : UserControl
 {
-    private readonly RichTextBox unified=Theme.Reader(true),before=Theme.Reader(true),after=Theme.Reader(true);
-    private readonly Label title=Theme.Label("",true,Theme.Small),position=Theme.Label("",false,Theme.SmallBold);
-    private readonly SplitContainer split=Theme.Split(first:300);
-    private readonly Panel canvas=Theme.Surface();
-    private readonly RamcaButton previous,next,more,back,unifiedButton,splitButton;
-    private readonly List<string[]> hunks=[];
-    private string diff="",heading="";
-    private int hunk,page;
-    private const int PageLines=250;
-    private bool sideBySide;
+    private readonly RichTextBox unified = Theme.Reader(true), before = Theme.Reader(true), after = Theme.Reader(true);
+    private readonly Label title = Theme.Label("", false, Theme.Bold), notice = Theme.Label("", true, Theme.Small),
+        position = Theme.Label("", true, Theme.Small);
+    private readonly SplitContainer split = Theme.Split(first: 300);
+    private readonly Panel canvas = Theme.Surface();
+    private readonly TableLayoutPanel layout;
+    private readonly RamcaButton previous, next, more, back, unifiedButton, splitButton, copy;
+    private readonly List<string> unifiedLines = [];
+    private readonly List<(string Before, string After)> splitLines = [];
+    private readonly List<(int Unified, int Split)> hunkStarts = [];
+    private int RowCount => sideBySide ? splitLines.Count : unifiedLines.Count;
+    private int HunkRow(int index) => sideBySide ? hunkStarts[index].Split : hunkStarts[index].Unified;
+    private string diff = "";
+    private int page, selectedHunk;
+    private const int PageLines = 400;
+    private bool sideBySide, syncingScroll;
+    internal bool HasDiff => diff.Length > 0;
+
     internal DiffPane(string initial)
     {
-        Dock=DockStyle.Fill;BackColor=Theme.Panel;Padding=new Padding(10,0,10,8);
-        var rows=Theme.Rows(42,36,-1);rows.BackColor=Theme.Panel;
-        var toolbar=Theme.Flow();
-        unifiedButton=Theme.Button("Unified",()=>Mode(false),"changes",ButtonKind.Ghost,"One column with added and removed lines");
-        splitButton=Theme.Button("Split",()=>Mode(true),"split",ButtonKind.Ghost,"Before and after side by side, with line numbers");
-        previous=Theme.IconButton("chevron-up",()=>MoveHunk(-1),"Previous hunk");
-        next=Theme.IconButton("chevron-down",()=>MoveHunk(1),"Next hunk");
-        toolbar.Controls.Add(unifiedButton);toolbar.Controls.Add(splitButton);toolbar.Controls.Add(previous);toolbar.Controls.Add(next);
-        toolbar.Controls.Add(Theme.IconButton("copy",()=>{if(diff.Length>0)Clipboard.SetText(diff);},"Copy the raw diff"));
-        var scroller=Theme.Surface();scroller.AutoScroll=true;toolbar.Dock=DockStyle.Top;toolbar.Padding=new Padding(0,6,0,0);scroller.Controls.Add(toolbar);
-        rows.Controls.Add(scroller,0,0);
-        var info=Theme.Flow();
-        back=Theme.Button("Earlier lines",()=>{page--;Render();},"chevron-up",ButtonKind.Ghost,"Show earlier lines of this hunk");
-        more=Theme.Button("More lines",()=>{page++;Render();},"chevron-down",ButtonKind.Ghost,"Show more lines of this hunk");
-        position.Margin=new Padding(0,9,10,0);title.Margin=new Padding(0,9,10,0);
-        info.Controls.Add(position);info.Controls.Add(title);info.Controls.Add(back);info.Controls.Add(more);
-        rows.Controls.Add(info,0,1);rows.Controls.Add(canvas,0,2);Controls.Add(rows);
-        split.Panel1.Controls.Add(before);split.Panel2.Controls.Add(after);canvas.Controls.Add(split);canvas.Controls.Add(unified);
-        Mode(false);Clear(initial);
+        Dock = DockStyle.Fill;
+        BackColor = Theme.Panel;
+        Padding = new Padding(10, 6, 10, 8);
+        layout = Theme.Rows(30, 0, 42, 0, -1);
+        layout.BackColor = Theme.Panel;
+        foreach (var label in new[] { title, notice })
+        {
+            label.AutoSize = false;
+            label.Dock = DockStyle.Fill;
+            label.AutoEllipsis = true;
+            label.TextAlign = ContentAlignment.MiddleLeft;
+        }
+        layout.Controls.Add(title, 0, 0);
+        layout.Controls.Add(notice, 0, 1);
+
+        var toolbar = Theme.Flow();
+        unifiedButton = Theme.Button("Unified", () => Mode(false), "changes", ButtonKind.Ghost, "One numbered, scrollable diff");
+        splitButton = Theme.Button("Split", () => Mode(true), "split", ButtonKind.Ghost, "Aligned before and after");
+        previous = Theme.IconButton("chevron-up", () => MoveHunk(-1), "Previous change");
+        next = Theme.IconButton("chevron-down", () => MoveHunk(1), "Next change");
+        copy = Theme.IconButton("copy", () => { if (HasDiff) Clipboard.SetText(diff); }, "Copy raw diff");
+        foreach (var button in new[] { unifiedButton, splitButton, previous, next, copy }) toolbar.Controls.Add(button);
+        var toolbarHost = Theme.Surface();
+        toolbarHost.AutoScroll = true;
+        toolbar.Dock = DockStyle.Top;
+        toolbarHost.Controls.Add(toolbar);
+        layout.Controls.Add(toolbarHost, 0, 2);
+
+        var paging = Theme.Flow();
+        back = Theme.Button("Previous page", () => ChangePage(-1), "", ButtonKind.Ghost);
+        more = Theme.Button("Next page", () => ChangePage(1), "", ButtonKind.Ghost);
+        paging.Controls.Add(back);
+        paging.Controls.Add(position);
+        paging.Controls.Add(more);
+        layout.Controls.Add(paging, 0, 3);
+
+        static Control Column(string name, RichTextBox reader)
+        {
+            var column = Theme.Rows(26, -1);
+            column.BackColor = Theme.Panel;
+            column.Controls.Add(Theme.Label(name, true, Theme.SmallBold), 0, 0);
+            column.Controls.Add(reader, 0, 1);
+            return column;
+        }
+        unified.WordWrap = false;
+        foreach (var reader in new[] { unified, before, after })
+            reader.ScrollBars = RichTextBoxScrollBars.Both;
+        split.Panel1.Controls.Add(Column("Before", before));
+        split.Panel2.Controls.Add(Column("After", after));
+        before.VScroll += (_, _) => SyncScroll(before, after);
+        after.VScroll += (_, _) => SyncScroll(after, before);
+        canvas.Controls.Add(split);
+        canvas.Controls.Add(unified);
+        layout.Controls.Add(canvas, 0, 4);
+        Controls.Add(layout);
+        Mode(false);
+        Clear(initial);
     }
+
+    private void SyncScroll(RichTextBox source, RichTextBox destination)
+    {
+        if (syncingScroll || !sideBySide || !destination.IsHandleCreated) return;
+        syncingScroll = true;
+        try
+        {
+            var target = NativeAppearance.ReadScroll(destination);
+            target.Y = NativeAppearance.ReadScroll(source).Y;
+            NativeAppearance.RestoreScroll(destination, target);
+        }
+        finally { syncingScroll = false; }
+    }
+
+    private void SetNotice(string? message)
+    {
+        notice.Text = message ?? "";
+        Theme.Tip(notice, message);
+        layout.RowStyles[1].Height = string.IsNullOrWhiteSpace(message) ? 0 : Theme.Dpi(34);
+    }
+
     internal void Clear(string message)
     {
-        diff="";heading="";title.Text="";position.Text="";hunks.Clear();hunk=page=0;
-        unified.Text=message;before.Text=message;after.Clear();UpdateButtons();
+        diff = "";
+        unifiedLines.Clear();
+        splitLines.Clear();
+        hunkStarts.Clear();
+        page = selectedHunk = 0;
+        title.Text = "Diff";
+        SetNotice(null);
+        unified.Text = message;
+        before.Text = message;
+        after.Clear();
+        UpdateButtons();
     }
-    internal void ShowDiff(string text,string label)
+
+    internal void ShowDiff(string text, string label, string? note = null)
     {
-        // Backend returns at most 512 KiB for candidate review. Keep a single
-        // bounded raw diff and render only the current hunk/page.
-        diff=text.Length>524288?text[..524288]+"\n[display limit reached]":text;
-        heading=label;hunks.Clear();hunk=page=0;
-        var lines=diff.Split('\n').Select(l=>l.TrimEnd('\r')).ToArray();
-        var starts=Enumerable.Range(0,lines.Length).Where(i=>lines[i].StartsWith("@@ ",StringComparison.Ordinal)).ToArray();
-        if(starts.Length==0)hunks.Add(lines);
-        else
+        diff = text.Length > 524288 ? text[..524288] + "\n[display limit reached]" : text;
+        title.Text = label;
+        Theme.Tip(title, label);
+        bool truncated = diff.Contains("[diff preview truncated]", StringComparison.Ordinal) ||
+            diff.Contains("[display limit reached]", StringComparison.Ordinal);
+        SetNotice(truncated ? (string.IsNullOrEmpty(note) ? "" : note + "  ") + "Preview truncated; the raw diff is also limited." : note);
+        unifiedLines.Clear();
+        splitLines.Clear();
+        hunkStarts.Clear();
+        page = selectedHunk = 0;
+        var raw = diff.Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
+        int oldLine = 0, newLine = 0, oldRemaining = 0, newRemaining = 0;
+        var removed = new List<(int Number, string Text)>();
+        var added = new List<(int Number, string Text)>();
+        void Plain(string value)
         {
-            string[] metadata=[];
-            for(int i=0;i<starts.Length;i++)
+            unifiedLines.Add(value);
+            splitLines.Add((value, value));
+        }
+        void Flush()
+        {
+            foreach (var item in removed) unifiedLines.Add($"- {item.Number,5}        {item.Text}");
+            foreach (var item in added) unifiedLines.Add($"+       {item.Number,5}  {item.Text}");
+            for (int i = 0; i < Math.Max(removed.Count, added.Count); i++)
             {
-                var start=starts[i];var end=i+1<starts.Length?starts[i+1]:lines.Length;
-                var headerEnd=end;
-                // A new file's metadata belongs with its following hunk.
-                for(int j=start+1;j<end;j++)if(lines[j].StartsWith("diff --git ",StringComparison.Ordinal)){headerEnd=j;break;}
-                if(i==0)metadata=lines[..start];
-                hunks.Add(metadata.Concat(lines[start..headerEnd]).ToArray());
-                metadata=lines[headerEnd..end];
+                var l = i < removed.Count ? $"- {removed[i].Number,5}  {removed[i].Text}" : "";
+                var r = i < added.Count ? $"+ {added[i].Number,5}  {added[i].Text}" : "";
+                splitLines.Add((l, r));
+            }
+            removed.Clear();
+            added.Clear();
+        }
+        foreach (var line in raw)
+        {
+            if (line.StartsWith("@@ ", StringComparison.Ordinal))
+            {
+                Flush();
+                var match = System.Text.RegularExpressions.Regex.Match(line, @"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)");
+                if (match.Success && int.TryParse(match.Groups[1].Value, out oldLine) &&
+                    int.TryParse(match.Groups[3].Value, out newLine))
+                {
+                    oldRemaining = match.Groups[2].Success && int.TryParse(match.Groups[2].Value, out var oldCount) ? oldCount : 1;
+                    newRemaining = match.Groups[4].Success && int.TryParse(match.Groups[4].Value, out var newCount) ? newCount : 1;
+                    hunkStarts.Add((unifiedLines.Count, splitLines.Count));
+                    Plain($"@@  Lines {oldLine} → {newLine}{match.Groups[5].Value}");
+                }
+                else Plain(line);
+            }
+            else if (oldRemaining > 0 && line.StartsWith("-", StringComparison.Ordinal))
+            {
+                removed.Add((oldLine++, line[1..]));
+                oldRemaining--;
+            }
+            else if (newRemaining > 0 && line.StartsWith("+", StringComparison.Ordinal))
+            {
+                added.Add((newLine++, line[1..]));
+                newRemaining--;
+            }
+            else if (oldRemaining > 0 && newRemaining > 0 && line.StartsWith(" ", StringComparison.Ordinal))
+            {
+                Flush();
+                var textLine = line[1..];
+                unifiedLines.Add($"  {oldLine,5} {newLine,5}  {textLine}");
+                splitLines.Add(($"  {oldLine++,5}  {textLine}", $"  {newLine++,5}  {textLine}"));
+                oldRemaining--; newRemaining--;
+            }
+            else
+            {
+                Flush();
+                if (line.StartsWith("diff --git ", StringComparison.Ordinal))
+                    Plain("File: " + line["diff --git ".Length..]);
+                else if (!line.StartsWith("--- ", StringComparison.Ordinal) &&
+                         !line.StartsWith("+++ ", StringComparison.Ordinal) &&
+                         !line.StartsWith("index ", StringComparison.Ordinal) && line.Length > 0)
+                    Plain(line == "(no changes)" ? "No text-line changes." : line);
             }
         }
+        Flush();
+        if (RowCount == 0) Plain("No text changes to display.");
         Render();
     }
-    private void MoveHunk(int delta){hunk=Math.Clamp(hunk+delta,0,Math.Max(0,hunks.Count-1));page=0;Render();}
+
+    private void MoveHunk(int direction)
+    {
+        if (hunkStarts.Count == 0) return;
+        selectedHunk = Math.Clamp(selectedHunk + direction, 0, hunkStarts.Count - 1);
+        var row = HunkRow(selectedHunk);
+        page = row / PageLines;
+        Render(row - page * PageLines);
+    }
+    private void ChangePage(int direction)
+    {
+        page = Math.Clamp(page + direction, 0, Math.Max(0, (RowCount - 1) / PageLines));
+        selectedHunk = Math.Max(0, hunkStarts.FindLastIndex(x => (sideBySide ? x.Split : x.Unified) <= page * PageLines));
+        Render();
+    }
     private void UpdateButtons()
     {
-        previous.BlockedReason=hunk>0?null:hunks.Count==0?"No diff loaded.":"Already at the first hunk.";
-        next.BlockedReason=hunk+1<hunks.Count?null:hunks.Count==0?"No diff loaded.":"Already at the last hunk.";
-        back.Visible=page>0;more.Visible=hunks.Count>0&&(page+1)*PageLines<hunks[hunk].Length;
+        previous.BlockedReason = hunkStarts.Count > 0 && selectedHunk > 0 ? null : "No previous change.";
+        next.BlockedReason = selectedHunk + 1 < hunkStarts.Count ? null : "No next change.";
+        copy.BlockedReason = HasDiff ? null : "No diff loaded.";
+        back.BlockedReason = page > 0 ? null : "First page.";
+        more.BlockedReason = (page + 1) * PageLines < RowCount ? null : "Last page.";
+        layout.RowStyles[3].Height = RowCount > PageLines ? Theme.Dpi(36) : 0;
+        position.Text = $"Page {page + 1} / {Math.Max(1, (RowCount + PageLines - 1) / PageLines)}";
     }
-    private void Render()
+    private void Render(int focusRow = 0)
     {
-        if(hunks.Count==0){UpdateButtons();return;}
-        var lines=hunks[hunk];var start=page*PageLines;var end=Math.Min(start+PageLines,lines.Length);
-        title.Text=heading.Length>90?heading[..90]+"…":heading;
-        position.Text=$"Hunk {hunk+1} of {hunks.Count}  ·  lines {start+1}–{end} of {lines.Length}";
-        Theme.WriteDiff(unified,string.Join("\n",lines[start..end]));
-        var l=new List<string>();var r=new List<string>();
-        int oldLine=0,newLine=0;
-        for(int i=0;i<end;i++)
+        if (RowCount == 0) { UpdateButtons(); return; }
+
+        // Preserve empty alignment rows in both panes. Only format the active
+        // representation rather than writing all three rich-text controls.
+        syncingScroll = true;
+        try
         {
-            var line=lines[i];
-            if(line.StartsWith("@@ ",StringComparison.Ordinal))
+            if (sideBySide)
             {
-                var m=System.Text.RegularExpressions.Regex.Match(line,@"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@");
-                if(m.Success){oldLine=int.Parse(m.Groups[1].Value);newLine=int.Parse(m.Groups[2].Value);}
-                if(i>=start){l.Add(line);r.Add(line);}continue;
+                var slice = splitLines.Skip(page * PageLines).Take(PageLines).ToArray();
+                Theme.WriteDiff(before, string.Join("\n", slice.Select(row => row.Before)));
+                Theme.WriteDiff(after, string.Join("\n", slice.Select(row => row.After)));
+                ScrollTo(before, focusRow); ScrollTo(after, focusRow);
             }
-            bool del=line.StartsWith("-")&&!line.StartsWith("---");
-            bool add=line.StartsWith("+")&&!line.StartsWith("+++");
-            bool context=line.StartsWith(" ");
-            if(del){if(i>=start){l.Add($"- {oldLine,5}  {line[1..]}");r.Add("");}oldLine++;}
-            else if(add){if(i>=start){l.Add("");r.Add($"+ {newLine,5}  {line[1..]}");}newLine++;}
-            else if(context){if(i>=start){l.Add($"  {oldLine,5}  {line[1..]}");r.Add($"  {newLine,5}  {line[1..]}");}oldLine++;newLine++;}
-            else if(i>=start){l.Add(line);r.Add(line);}
+            else
+            {
+                Theme.WriteDiff(unified, string.Join("\n", unifiedLines.Skip(page * PageLines).Take(PageLines)));
+                ScrollTo(unified, focusRow);
+            }
         }
-        Theme.WriteDiff(before,string.Join("\n",l));Theme.WriteDiff(after,string.Join("\n",r));UpdateButtons();
+        finally { syncingScroll = false; }
+        UpdateButtons();
+    }
+    private static void ScrollTo(RichTextBox reader, int row)
+    {
+        var index = reader.GetFirstCharIndexFromLine(row);
+        if (index < 0) return;
+        reader.Select(index, 0);
+        reader.ScrollToCaret();
     }
     private void Mode(bool side)
     {
-        sideBySide=side;split.Visible=sideBySide;unified.Visible=!sideBySide;
-        if(sideBySide)split.BringToFront();else unified.BringToFront();
-        unifiedButton.Selected=!side;splitButton.Selected=side;unifiedButton.Invalidate();splitButton.Invalidate();
+        sideBySide = side;
+        split.Visible = side;
+        unified.Visible = !side;
+        if (side) split.BringToFront(); else unified.BringToFront();
+        unifiedButton.Selected = !side;
+        splitButton.Selected = side;
+        unifiedButton.Invalidate();
+        splitButton.Invalidate();
+        page = hunkStarts.Count > 0 ? HunkRow(selectedHunk) / PageLines : 0;
+        Render();
     }
 }

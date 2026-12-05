@@ -383,7 +383,7 @@ internal sealed partial class MainWindow
                 {
                     writer.Title(edit.RelativePath).Subtitle(AgentName(edit.SessionId) + " " + verb + " this file  ·  " + Fmt.Stamp(edit.CreatedAtUtc), Theme.ToneText(tone));
                     writer.Section("Change")
-                        .Field("Lines", $"+{edit.LinesAdded}  −{edit.LinesRemoved}")
+                        .Field("Change", EditChangeLabel(edit))
                         .Field("State", edit.Reverted ? "Reverted" : "In effect")
                         .Field("Where", RelativeCandidate(edit.Workspace))
                         .Field("Edit ID", edit.EditId);
