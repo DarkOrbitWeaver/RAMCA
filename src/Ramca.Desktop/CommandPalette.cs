@@ -189,12 +189,12 @@ internal static class ShortcutsDialog
         ("Ctrl+N", "New task"),
         ("Ctrl+`", "Console"),
         ("Ctrl+Shift+P", "Pause or resume writes"),
-        ("Ctrl+B", "Collapse or expand the sidebar"),
+        ("Ctrl+B / Esc", "Return to activity (Esc stops a running console command)"),
         ("Ctrl+R  /  F5", "Refresh now"),
         ("F1", "This list"),
         ("Enter  /  Shift+Enter", "Send  /  new line in chat"),
         ("↑ ↓  ·  Esc  ·  Ctrl+L", "Console history  ·  stop  ·  clear"),
-        ("Double-click  /  Enter", "Open the selected item (feed, lists, task cards)"),
+        ("Click / Enter", "Inspect activity event; double-click in detailed lists"),
     ];
 
     internal static void Show(IWin32Window owner)

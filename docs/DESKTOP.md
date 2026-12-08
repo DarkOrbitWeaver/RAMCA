@@ -14,7 +14,7 @@ Double-click Build.cmd or run .\\build.ps1. Both executables are installed in th
 
 The header's Public control turns temporary public invitations off or on. Turning it off rejects new public authentication, revokes every existing public key, cancels their access scopes, stops the public listener and tunnel, and saves the preference. Turning it back on permits new invitations; it never restores revoked keys. The private ChatGPT tunnel and local owner clients remain separate. Previously completed work cannot be recalled.
 
-The key button beside Public opens the active invitation manager: project, mode or attached agent, expiry, and last admitted request. Last request includes verification and is not proof that an AI chat is connected. Plaintext keys are never shown or recoverable there. Revoke one key without disrupting other invitations.
+The overflow menu's Manage public invitations action opens the active invitation manager: project, mode or attached agent, expiry, and last admitted request. Last request includes verification and is not proof that an AI chat is connected. Plaintext keys are never shown or recoverable there. Revoke one key without disrupting other invitations.
 
 Pause writes is independent: it refuses new mutating tool calls across the host, while reads and recovery actions (undo and cancellation) remain available. Work already running may finish. It is not a network disconnect.
 
@@ -22,27 +22,26 @@ Pause writes is independent: it refuses new mutating tool calls across the host,
 
 On a fresh portable home, the native setup wizard asks for a project folder, workspace name, explicit trust, Git-push preference, appearance and listener port (0 for automatic). The optional Check tools dialog probes installed development tools and connection diagnostics without installing them. Existing configurations are retained. Setup and next-launch changes use the same exclusive portable-state lease as the host.
 
-### Layout at a glance
+### Activity-first workspace
 
-The window has four main areas:
+RAMCA is a connection, inspection and intervention surface for external agents, not a chat client or project-management dashboard. The default window contains one compact workspace toolbar and a single recorded activity timeline. It opens at 940 × 720 logical pixels and supports a minimum 650 × 440 window. The previous navigation sidebar, KPI cards, duplicate home composer and per-operation avatars are removed.
 
-- Header: project selector and project management button, room selector, listener/write status, active public invitations, search, pause/resume, and Connect. Connect opens the direct and invitation options.
-- Sidebar: Overview, Chat, Tasks, Changes, Activity, Agents and Settings. Changes opens proposed changes; Activity opens Console; the header opens Projects. Existing keyboard shortcuts and search still reach all ten surfaces. People appear when registered agents exist; collapse to icons with Ctrl+B.
-- Approval banner: shown only while an owner decision is pending. It has a countdown, Review & approve (green), and Decline (red). After a declined or expired request it offers Re-enable requests.
-- Status bar: a status message with icon, the listener URL (click to copy the MCP endpoint), and counters. Toasts confirm things like copied invitations.
+- **Header:** select the trusted workspace, manage projects, connect, see the listener state, pause/resume writes, and control public invitations. The overflow menu contains settings, the invitation-key manager, endpoint copy, collaboration and diagnostics. Listener online is not proof an external chat is attached.
+- **Activity:** file edits, commands, jobs, checkpoints and relevant collaboration events. Work groups consecutive source-inspection receipts only within the same recorded session/workspace and time window; it hides routine polling. Expand a group to inspect its original receipts. Related jobs and calls are deduplicated only when an exact execution log ID matches; no guessed operation membership. Search and kind/date filters apply to the loaded bounded history. Older adds up to four additional 100-record pages per applicable source; retention and the source caps still apply. Latest jumps to the newest activity after scrolling away. Active jobs are included independently of the history window.
+- **Inspector:** click a row to inspect its exact edit, command, job or proposal. At wide sizes a resizable inspector sits beside the timeline; narrow windows show it in the work area with a close control. The selected diff or log opens directly without a redundant inner list. The detailed journal and history browsers are available via the activity toolbar and command palette.
+- **Steering and terminal:** optional actions at the bottom. Direct-session steering saves a note only to the matching local session; delivery is not confirmed, and an unrelated direct session cannot be steered from the viewed project. Named agents receive board instructions on their next supported read. The terminal opens the supervised console in the same inspector. No always-visible composer or terminal is required.
+- **Collaboration:** team controls appear when relevant; the overflow menu always permits team/room management. Messages, task board, pins, agent permissions and exact-commit review remain available on demand, including the existing optional split message viewer. No room selector consumes daily toolbar space.
+- **Safety:** explicit owner approval and decline remain visible when required. Paused writes and public access state stay in the header. Historical failures remain accessible through filters instead of permanent dashboard warnings. Clearing/filtering a view does not erase evidence, undo snapshots or logs.
 
-### Pages
+The timeline and inspection controls reuse the same underlying database and verified actions as the CLI. Normal refreshes do not fetch session history or message acknowledgments unless their respective inspector is open. The snapshot is bounded and refreshed by events with a slow fallback. Direct and local calls share the default local session; the UI labels them accordingly rather than fabricating an individual chat identity.
 
-- Overview (Home): attention and activity first. Empty team panels and composer are hidden. When there is active work, KPI tiles show active agents, tasks, changes in the last 24 hours, running jobs, errors, and candidates to review. A needs-your-attention list covers paused writes, waiting reviews, blocked tasks, failed jobs, and first-agent onboarding. One live feed shows messages, edits (+/- lines), commands, jobs, tasks, candidates, checkpoints, and errors, with filter chips (All, Messages, Edits, Commands, Tasks, Errors). Agent cards show presence, role, current task, edits, jobs, errors, and recent work, with Message, Permissions, and Resume actions. A quick composer sits at the bottom. Double-click a feed item (or click the arrow) to open it where it lives.
-- Chat: conversation list (Everyone plus one private thread per agent) with presence and unread badges. Messages use per-agent name colours, kind tags (decision, blocker, review request, status, steering), day separators, grouping, delivery and acknowledgement receipts, a draft per conversation, and an independent split view.
-- Tasks: board with Open, In progress, Blocked, and Done lanes. Cards show owner avatar, lease, and revision. The detail panel offers Assign, Complete (green), Block (red), and More (Reopen, Edit). The task dialog opens on the chosen action and shows only the fields it needs.
-- Changes: select any edit to load its numbered, scrollable diff automatically. The first row opens automatically. The viewer prefers verified recorded before/after bytes (including matching historical backups); otherwise it explicitly labels a before-versus-current comparison that may include later changes. Older journal line counts are not treated as verified; the selected row shows verified diff counts when available. Split mode aligns changed rows and scrolls both panes together; very large previews are paged and output limits are disclosed. Refresh is optional. Undo opens a dedicated reversal preview with a separate confirmation and a revalidated hash.
-- Proposed changes (under Changes): selecting a submitted proposal automatically loads the exact commit diff. Integration, review gate, proposal details (including reported evidence), Director instructions and archive remain available.
-- Console: owner shell for the selected workspace. Commands go through the same supervised `run_command` tool agents use (executable allow-list, host autonomy, timeouts, Job-Object cleanup, logs). It has presets, history (up and down arrows), Stop (Esc), Clear (Ctrl+L), and Full log.
-- Activity: selecting a call or job with retained output loads it automatically; Refresh output reloads it, Next page reads more. Selection is retained across refreshes.  All (one timeline), Jobs, Calls, Errors, Sessions, and Git tabs with count badges, formatted details, log paging, and job cancellation. New local session and steering note are under More.
-- Agents: avatars, role pills, presence, and a permissions summary. Actions are Message, Permissions, Resume, and More (Change role, Make Director, Revoke access).
-- Projects: trusted folders with state pills (Available, Default, Missing, Removal pending). Actions are Open, Git status, Rename, Set default, and More (re-enable requests, remove trust). Remove trust schedules removal on the next desktop launch, after shutdown; it never deletes project data or history.
-- Settings: AI tool efficiency provides explicit compatible, text-only and structured-only response preferences and standard/compact tool catalogs.  cards for Connection, Host autonomy (allowed and blocked pills), Appearance (preset buttons, applied on next launch), Listener and resources (staged for next launch), and Diagnostics and tools.
+### Contextual tools
+
+- **Changes / review:** exact before/after comparison when available, otherwise labeled before-versus-current preview; bounded diff pages, split mode, hash-checked undo with confirmation, private candidate review and integration gates.
+- **History:** detailed calls, jobs, failures, sessions and checkpoints. Retained logs load on selection. Running jobs can be canceled. Direct-call log locators remain bounded in memory and are not restored on restart; job log references are durable.
+- **Console:** supervised commands, history, presets, stop, clear visible output and full retained logs.
+- **Team / tasks / messages:** existing durable board state, claim/role controls, private instructions and acknowledgments; reachable without a permanent navigation page.
+- **Projects / settings:** trust management, Git status, default project, deferred trust removal, connection settings, autonomy, themes, retention and AI tool efficiency preferences.
 
 ### Shell commands for team agents
 
@@ -56,7 +55,7 @@ For team (collaborative) invitations, the Director can use `run_command` by defa
 - Ctrl+1 to Ctrl+9 and Ctrl+,: Home, Chat, Tasks, Changes, Candidates, Console, Activity, Team, Workspaces, Settings.
 - Ctrl+I or Ctrl+Shift+I (or Ctrl+Alt+I): copy a team or solo invitation.
 - Ctrl+Shift+K: all connection options.
-- Ctrl+N, Ctrl+`, Ctrl+Shift+P, Ctrl+B: new task, console, pause/resume writes, toggle sidebar.
+- Ctrl+N, Ctrl+`, Ctrl+Shift+P, Ctrl+B: new task, console, pause/resume writes, return to activity. Escape closes an inspector except when the console handles cancellation.
 - Ctrl+R or F5: refresh. F1: shortcut list.
 
 ### Interaction conventions
@@ -64,7 +63,7 @@ For team (collaborative) invitations, the Director can use `run_command` by defa
 - Each view has one primary (blue) action. Green means approve, complete, or integrate. Red means destructive. Amber means high impact.
 - Every control has a tooltip. Unavailable actions are never dead: hovering or clicking explains why in a tooltip, balloon, and the status bar.
 - Destructive confirmations show a warning icon and never accept on Enter.
-- New session and Steering note operate on the local default session, not a named agent's identity. Read output opens job logs and recent direct-call execution logs. Direct-call locators are bounded in memory and are not restored on restart.
+- New session and direct steering operate on the local default session, not a named agent's identity; steering checks the session workspace. Read output opens job logs and recent direct-call execution logs. Direct-call locators are bounded in memory and are not restored on restart.
 - Port, job/read limits, timeouts, log and request limits are staged in a separate next-launch record and applied under the exclusive portable lease. Changes never restart an active host. If startup fails, the desktop offers a recovery settings dialog.
 
 ## Implemented surfaces
@@ -89,7 +88,9 @@ See [Named collaboration](COLLABORATION.md) for workflows and [Release qualifica
     dotnet test tests/LocalIdeBridge.Tests/LocalIdeBridge.Tests.csproj -c Release
     RAMCA.exe --smoke-test PATH_TO_NEW_DISPOSABLE_DIRECTORY graphite
 
-Repeat the smoke test with violet, mono and light, using a new directory each time. Each starts an isolated host, renders ten surfaces (including Home and Console), exercises authenticated board/edit operations, approval handlers and owner undo, and captures fixture screenshots and a short resource sample. It does not attach to the user's active host.
+The smoke test starts an isolated host, exercises activity-first exact edit inspection and inspection groups, renders the compact window and contextual surfaces, exercises authenticated board/edit operations, approval handlers and owner undo, and captures fixture screenshots and a short resource sample. Other theme presets can be checked independently using new disposable directories. It does not attach to the user's active host.
+
+December 8, 2026 validation: Windows desktop build with warnings as errors passed; isolated Graphite desktop smoke passed, including exact timeline edit inspection, expandable inspection receipts, compact 650 × 480 and default 940 × 720 rendering, owner approvals, authenticated message delivery, verified undo, and automatic log inspection. Full core test suite: 182 passed, 0 failed, 2 environment-dependent skips. Both Windows x64 release executables published. Idle sample: 124.6 MiB working set, 45.4 MiB private bytes, 0.00% of one logical core over 5.01 seconds (short sample, not a comparative benchmark). Other theme presets and the actual external ChatGPT connection were not requalified in this pass.
 
 ## Scope
 

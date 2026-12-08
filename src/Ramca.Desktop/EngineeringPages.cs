@@ -14,6 +14,7 @@ internal sealed partial class MainWindow
     private DataList<AgentCandidate>? candidateList;
     private RichTextBox? workspaceDetails,teamDetails,taskDetails;
     private DiffPane? editDiff,candidateDiff;
+    private SplitContainer? editInspectorSplit,candidateInspectorSplit;
     private TextBox? editFilter;
     private RamcaButton? undoButton,reviewEditButton,candidateReviewButton,candidateIntegrateButton,candidateAskButton;
     private RamcaButton? resumeButton,teamMessageButton,teamPermissionsButton;
@@ -43,25 +44,22 @@ internal sealed partial class MainWindow
     /// <summary>Page frame: title and one-line purpose on the left, the page's few actions on the right.</summary>
     private static TableLayoutPanel Page(string title,string subtitle,Control body,params Control[] actions)
     {
-        var p=Theme.Rows(64,-1);
-        var head=Theme.Cols(-1,Theme.Auto);
-        var labels=Theme.Flow(true);labels.Controls.Add(Theme.Label(title,false,Theme.Heading));
-        var sub=Theme.Label(subtitle,true,Theme.Small);sub.Margin=new Padding(1,0,8,6);labels.Controls.Add(sub);
-        head.Controls.Add(labels,0,0);
-        var bar=Theme.Flow();bar.Margin=new Padding(0,14,0,0);foreach(var a in actions)bar.Controls.Add(a);
-        head.Controls.Add(bar,1,0);
-        p.Controls.Add(head,0,0);p.Controls.Add(body,0,1);return p;
+        var p=Theme.Rows(actions.Length>0?Theme.Auto:0,-1);
+        p.AccessibleName=title;p.AccessibleDescription=subtitle;
+        var bar=Theme.Flow();bar.WrapContents=true;bar.Dock=DockStyle.Top;
+        bar.Margin=new Padding(0,0,0,4);foreach(var a in actions)bar.Controls.Add(a);
+        p.Controls.Add(bar,0,0);p.Controls.Add(body,0,1);return p;
     }
     /// <summary>Detail pane with a contextual action bar for the current selection.</summary>
     private static Control DetailPanel(Control content,params Control[] actions)
     {
-        var rows=Theme.Rows(48,-1);rows.BackColor=Theme.Panel;
-        var bar=Theme.Flow();bar.Padding=new Padding(10,9,0,0);foreach(var a in actions)bar.Controls.Add(a);
-        var host=Theme.Surface();host.AutoScroll=true;bar.Dock=DockStyle.Top;host.Controls.Add(bar);
-        rows.Controls.Add(host,0,0);rows.Controls.Add(content,0,1);
+        var rows=Theme.Rows(Theme.Auto,-1);rows.BackColor=Theme.Panel;
+        var bar=Theme.Flow();bar.WrapContents=true;bar.Dock=DockStyle.Top;bar.Padding=new Padding(4,4,0,2);
+        foreach(var a in actions)bar.Controls.Add(a);
+        rows.Controls.Add(bar,0,0);rows.Controls.Add(content,0,1);
         return rows;
     }
-    private static Control SplitView(Control list,Control detail,int width=440)
+    private static SplitContainer SplitView(Control list,Control detail,int width=440)
     {
         var s=Theme.Split(first:width);s.Panel1.Controls.Add(Theme.Wrap(list,6));s.Panel2.Controls.Add(detail);detail.Dock=DockStyle.Fill;return s;
     }
@@ -465,7 +463,7 @@ internal sealed partial class MainWindow
         reviewEditButton=Theme.Button("Refresh",()=>QueueEditPreview(true),"refresh",ButtonKind.Ghost,"Reload the selected edit");
         undoButton=Theme.Button("Undo edit…",()=>_=UndoEdit(),"undo",ButtonKind.Danger,"Restore the recorded snapshot after hash verification and an exact preview");
         return Page("Changes","Review applied edits or proposals before integration.",
-            SplitView(left,DetailPanel(diff,undoButton,reviewEditButton),440),
+            editInspectorSplit=SplitView(left,DetailPanel(diff,undoButton,reviewEditButton),440),
             Theme.Button("Proposed changes",()=>Navigate("Candidates"),"branch",ButtonKind.Secondary,"Review isolated work submitted by agents"));
     }
     private string EditChangeLabel(EditJournalRecord edit)
@@ -643,7 +641,7 @@ internal sealed partial class MainWindow
         var more=MoreButton(new MenuEntry("Proposal details","info",ShowCandidateDetails),MenuEntry.Separator,new MenuEntry("Archive checkout…","archive",()=>_=ArchiveCandidate(),Kind:ButtonKind.Danger,
             Blocked:()=>list.Current is null?"Select a candidate first.":null,Tip:"Remove a clean, integrated worktree; proposal history stays"));
         return Page("Proposed changes","Review submitted changes before adding them to your project.",
-            SplitView(list,DetailPanel(diff,candidateReviewButton,candidateIntegrateButton,candidateAskButton,more),480),
+            candidateInspectorSplit=SplitView(list,DetailPanel(diff,candidateReviewButton,candidateIntegrateButton,candidateAskButton,more),480),
             Theme.Button("Applied edits",()=>Navigate("Changes"),"diff",ButtonKind.Secondary,"Return to the edit journal"),
             Theme.Button("Review gate…",()=>_=ShowReviews(),"shield",ButtonKind.Secondary,"How many independent approvals, QA and Director reviews are required"));
     }

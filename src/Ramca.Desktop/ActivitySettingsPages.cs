@@ -17,6 +17,7 @@ internal sealed partial class MainWindow
     private RamcaButton? readOutputButton, cancelJobButton, logMoreButton;
     private string? selectedLog;
     private ActivityTabs? activityTabs;
+    private SplitContainer? activityInspectorSplit;
     private bool refreshingActivity;
     private Task? activityPreviewTask;
     private int activityPreviewVersion;
@@ -217,7 +218,7 @@ internal sealed partial class MainWindow
             new MenuEntry("Steering note…", "send", () => _ = SteeringNote(), Tip: "Instructions attached to the current local session"));
 
         return Page("Activity", "Everything that ran — jobs, tool calls, errors, sessions and Git checkpoints — with real results and logs.",
-            SplitView(tabs, DetailPanel(Theme.Wrap(activityDetails), readOutputButton, logMoreButton, cancelJobButton, more), 480),
+            activityInspectorSplit=SplitView(tabs, DetailPanel(Theme.Wrap(activityDetails), readOutputButton, logMoreButton, cancelJobButton, more), 480),
             Theme.Button("Console", () => { Navigate("Console"); consoleInput?.Focus(); }, "terminal", ButtonKind.Secondary, "Run commands in this project"));
     }
 
@@ -559,14 +560,19 @@ internal sealed partial class MainWindow
         if (host is null) return;
         var sessionId = Host.Database.ActiveSessionId;
         var session = await Task.Run(() => Host.Database.GetSession(sessionId));
-        var note = Dialogs.Ask(this, "Local session steering", "Instructions for the current local engineering session (leave empty to clear)", session?.SteeringNote ?? "", 2000, true, allowEmpty: true);
+        if(session is null || !Same(session.Workspace,snapshot.Workspace))
+        {
+            SetStatus("The shared direct session belongs to another workspace. Steer the external chat directly or choose a named agent.",Tone.Warning);
+            return;
+        }
+        var note = Dialogs.Ask(this, "Direct session instruction", "Stored for "+WorkspaceName(session.Workspace)+". The agent must explicitly read the supervisor note; this is not a live message. Leave empty to clear.", session.SteeringNote ?? "", 2000, true, allowEmpty: true);
         if (note is null) return;
 
         await RunAction(async () =>
         {
             if (Host.Database.ActiveSessionId != sessionId) throw new InvalidOperationException("The active session changed; reopen the note.");
             await Task.Run(() => Host.Database.SetSteeringNote(note, sessionId));
-            Notify("Steering note saved.", Tone.Success);
+            Notify("Instruction saved. Delivery is not confirmed.", Tone.Success);
         });
     }
 

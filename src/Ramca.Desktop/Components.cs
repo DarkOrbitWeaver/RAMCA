@@ -516,125 +516,13 @@ internal sealed class RichWriter
     }
 }
 
-internal sealed record Kpi(string Key, string Icon, string Label, string Value, string Sub, Tone Tone, string Page, string Tip);
-
-/// <summary>Clickable summary tiles at the top of Home.</summary>
-internal sealed class KpiStrip : Control
-{
-    private Kpi[] tiles = [];
-    private int hoverIndex = -1;
-    private const TextFormatFlags TextFlags = TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
-    internal event Action<Kpi>? Activated;
-
-    internal KpiStrip()
-    {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        Cursor = Cursors.Hand;
-        Dock = DockStyle.Fill;
-        Margin = Padding.Empty;
-    }
-
-    internal void SetTiles(Kpi[] next)
-    {
-        if (tiles.SequenceEqual(next)) return;
-
-        tiles = next;
-        Invalidate();
-    }
-
-    private Rectangle TileBounds(int index)
-    {
-        int gap = Theme.Dpi(10);
-        int width = (Width - gap * (tiles.Length - 1)) / Math.Max(1, tiles.Length);
-        return new Rectangle(index * (width + gap), 0, width, Height - Theme.Dpi(8));
-    }
-
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-
-        int index = -1;
-        for (int n = 0; n < tiles.Length; n++)
-        {
-            if (TileBounds(n).Contains(e.Location)) index = n;
-        }
-
-        if (index == hoverIndex) return;
-
-        hoverIndex = index;
-        Theme.Tips.SetToolTip(this, index >= 0 ? tiles[index].Tip : "");
-        Invalidate();
-    }
-
-    protected override void OnMouseLeave(EventArgs e)
-    {
-        base.OnMouseLeave(e);
-        hoverIndex = -1;
-        Invalidate();
-    }
-
-    protected override void OnMouseClick(MouseEventArgs e)
-    {
-        base.OnMouseClick(e);
-        for (int n = 0; n < tiles.Length; n++)
-        {
-            if (!TileBounds(n).Contains(e.Location)) continue;
-
-            Activated?.Invoke(tiles[n]);
-            return;
-        }
-    }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        Graphics g = e.Graphics;
-        Color parent = Theme.OpaqueParent(this);
-        g.Clear(parent);
-
-        for (int i = 0; i < tiles.Length; i++)
-        {
-            Kpi tile = tiles[i];
-            Rectangle bounds = TileBounds(i);
-            Color fill = i == hoverIndex ? Theme.Raised : Theme.Panel;
-            Color border = i == hoverIndex ? Theme.Blend(Theme.ToneText(tile.Tone), Theme.Border, 0.40f) : Theme.Border;
-            Theme.FillRound(g, bounds, 9, fill, border);
-
-            int pad = Theme.Dpi(13);
-            int chipSize = Theme.Dpi(30);
-            var chip = new Rectangle(bounds.X + pad, bounds.Y + pad, chipSize, chipSize);
-            SmoothingMode smoothing = g.SmoothingMode;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var brush = new SolidBrush(Theme.ToneSurface(tile.Tone, fill)))
-            {
-                g.FillEllipse(brush, chip);
-            }
-            g.SmoothingMode = smoothing;
-
-            Tone iconTone = tile.Tone == Tone.Neutral ? Tone.Accent : tile.Tone;
-            Glyph.Draw(g, tile.Icon, Rectangle.Inflate(chip, -Theme.Dpi(7), -Theme.Dpi(7)), Theme.ToneText(iconTone));
-
-            int textX = chip.Right + Theme.Dpi(10);
-            int textWidth = Math.Max(1, bounds.Right - textX - pad);
-            TextRenderer.DrawText(g, tile.Label.ToUpperInvariant(), Theme.Caption,
-                new Rectangle(textX, bounds.Y + pad - Theme.Dpi(2), textWidth, Theme.Dpi(15)), Theme.Muted, TextFlags);
-            TextRenderer.DrawText(g, tile.Value, Theme.Display,
-                new Rectangle(textX, bounds.Y + pad + Theme.Dpi(11), textWidth, Theme.Dpi(34)), Theme.Text, TextFlags);
-
-            Tone subTone = tile.Tone == Tone.Neutral ? Tone.Muted : tile.Tone;
-            TextRenderer.DrawText(g, tile.Sub, Theme.Small,
-                new Rectangle(bounds.X + pad, bounds.Bottom - pad - Theme.Dpi(15), Math.Max(1, bounds.Width - pad * 2), Theme.Dpi(18)),
-                Theme.ToneText(subTone), TextFlags);
-        }
-    }
-}
-
 internal enum FeedKind { Message, Edit, Command, Job, Task, Candidate, Git, Error }
 
 /// <summary>One entry of the unified timeline (message, edit, command, job, task, candidate, checkpoint).</summary>
 internal sealed record FeedItem(string Key, DateTimeOffset At, FeedKind Kind, string? ActorId, string Actor, string Icon, Tone Tone,
     string Title, string Detail, string? Badge = null, Tone BadgeTone = Tone.Neutral, int Added = -1, int Removed = -1, object? Source = null);
 
-/// <summary>Owner-drawn unified activity feed: avatar, coloured author, kind icon, detail, +/− counts, badges.</summary>
+/// <summary>Compact receipt list; selection and the visible scroll anchor survive refreshes.</summary>
 internal sealed class FeedList : ListBox
 {
     private List<FeedItem> items = [];
@@ -648,11 +536,13 @@ internal sealed class FeedList : ListBox
     internal string EmptyHint = "";
 
     internal FeedItem? Current => SelectedIndex >= 0 && SelectedIndex < items.Count ? items[SelectedIndex] : null;
+    internal bool AtLatest => Items.Count==0 || TopIndex==0;
+    internal void JumpLatest(){if(Items.Count>0)TopIndex=0;}
 
     internal FeedList()
     {
         DrawMode = DrawMode.OwnerDrawFixed;
-        ItemHeight = Math.Min(255, Theme.Dpi(54));
+        ItemHeight = Math.Min(255, Theme.Dpi(46));
         BorderStyle = BorderStyle.None;
         IntegralHeight = false;
         BackColor = Theme.Panel;
@@ -662,14 +552,10 @@ internal sealed class FeedList : ListBox
         NativeAppearance.DarkControl(this);
         MouseMove += (_, e) => SetHot(IndexFromPoint(e.Location));
         MouseLeave += (_, _) => SetHot(-1);
-        DoubleClick += (_, _) =>
-        {
-            if (Current is { } item) Activated?.Invoke(item);
-        };
         MouseClick += (_, e) =>
         {
             int index = IndexFromPoint(e.Location);
-            if (index >= 0 && index < items.Count && e.X >= Width - Theme.Dpi(46)) Activated?.Invoke(items[index]);
+            if (e.Button == MouseButtons.Left && index >= 0 && index < items.Count) Activated?.Invoke(items[index]);
         };
         KeyDown += (_, e) =>
         {
@@ -679,7 +565,7 @@ internal sealed class FeedList : ListBox
                 Activated?.Invoke(item);
             }
         };
-        Theme.Tips.SetToolTip(this, "Double-click, press Enter or click › to open the item where it lives.");
+        Theme.Tips.SetToolTip(this, "Click an event or press Enter to inspect it.");
     }
 
     private void SetHot(int index)
@@ -694,16 +580,13 @@ internal sealed class FeedList : ListBox
 
     internal void SetItems(List<FeedItem> next)
     {
-        string nextSignature = string.Join("|", next.Select(i => i.Key + ":" + i.Badge + ":" + (int)i.Tone + ":" + i.Title));
-        if (nextSignature == signature)
-        {
-            Invalidate();
-            return;
-        }
+        string nextSignature = string.Join("|", next.Select(i => $"{i.Key}:{i.Badge}:{i.Tone}:{i.Title}:{i.Detail}:{i.Added}:{i.Removed}:{i.Actor}"));
+        if (nextSignature == signature) return;
 
         signature = nextSignature;
         string? selectedKey = Current?.Key;
         int topIndex = TopIndex;
+        string? topKey = topIndex > 0 && topIndex < items.Count ? items[topIndex].Key : null;
         BeginUpdate();
         try
         {
@@ -721,7 +604,13 @@ internal sealed class FeedList : ListBox
                 if (index >= 0) SelectedIndex = index;
             }
 
-            if (topIndex > 0 && topIndex < Items.Count) TopIndex = topIndex;
+            if (topKey is not null)
+            {
+                int index = next.FindIndex(i => i.Key == topKey);
+                if (index >= 0) TopIndex = index;
+                else if (topIndex < Items.Count) TopIndex = topIndex;
+            }
+            else if (Items.Count > 0) TopIndex = 0;
         }
         finally
         {
@@ -754,56 +643,25 @@ internal sealed class FeedList : ListBox
 
         using (var line = new Pen(Theme.Blend(Theme.Border, Theme.Panel, 0.55f)))
         {
-            g.DrawLine(line, bounds.X + Theme.Dpi(56), bounds.Bottom - 1, bounds.Right - 8, bounds.Bottom - 1);
+            g.DrawLine(line, bounds.X + Theme.Dpi(34), bounds.Bottom - 1, bounds.Right - 8, bounds.Bottom - 1);
         }
 
         int pad = Theme.Dpi(12);
-        int avatarSize = Theme.Dpi(30);
-        var avatar = new Rectangle(bounds.X + pad, bounds.Y + (bounds.Height - avatarSize) / 2, avatarSize, avatarSize);
-        if (item.ActorId is not null && item.Actor.Length > 0)
-        {
-            Theme.DrawAvatar(g, avatar, item.Actor, item.ActorId);
-        }
-        else
-        {
-            SmoothingMode smoothing = g.SmoothingMode;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var chip = new SolidBrush(Theme.ToneSurface(item.Tone, background)))
-            {
-                g.FillEllipse(chip, avatar);
-            }
-            g.SmoothingMode = smoothing;
-
-            Tone iconTone = item.Tone == Tone.Neutral ? Tone.Muted : item.Tone;
-            Glyph.Draw(g, item.Icon, Rectangle.Inflate(avatar, -Theme.Dpi(8), -Theme.Dpi(8)), Theme.ToneText(iconTone));
-        }
-
-        int x = avatar.Right + Theme.Dpi(12);
+        int iconSize = Theme.Dpi(17);
+        var glyph = new Rectangle(bounds.X + pad, bounds.Y + Theme.Dpi(8), iconSize, iconSize);
+        Glyph.Draw(g, item.Icon, glyph, Theme.ToneText(item.Tone == Tone.Neutral ? Tone.Muted : item.Tone));
+        int x = glyph.Right + Theme.Dpi(9);
         int right = bounds.Right - pad - (isHovered || selected ? Theme.Dpi(24) : 0);
-        int top = bounds.Y + Theme.Dpi(7);
-        int lineHeight = Theme.Dpi(20);
+        int top = bounds.Y + Theme.Dpi(3);
+        int lineHeight = Theme.Dpi(19);
 
-        string ago = Fmt.Ago(item.At);
+        string ago = item.At.LocalDateTime.Date == DateTime.Today ? Fmt.Time(item.At) : item.At.LocalDateTime.ToString("MMM d");
         int agoWidth = TextRenderer.MeasureText(g, ago, Theme.Small, Size.Empty, MeasureFlags).Width;
         TextRenderer.DrawText(g, ago, Theme.Small, new Rectangle(right - agoWidth, top, agoWidth + 2, lineHeight), Theme.Faint, TextFlags);
 
         int titleRight = right - agoWidth - Theme.Dpi(10);
         int textX = x;
-        if (item.ActorId is not null)
-        {
-            int glyphSize = Theme.Dpi(14);
-            Tone glyphTone = item.Tone == Tone.Neutral ? Tone.Muted : item.Tone;
-            Glyph.Draw(g, item.Icon, new Rectangle(textX, top + (lineHeight - glyphSize) / 2, glyphSize, glyphSize), Theme.ToneText(glyphTone));
-            textX += Theme.Dpi(20);
-        }
-
-        if (item.Actor.Length > 0)
-        {
-            int actorWidth = TextRenderer.MeasureText(g, item.Actor, Theme.Bold, Size.Empty, MeasureFlags).Width;
-            Color actorColor = item.ActorId is null ? Theme.Text : AgentColors.For(item.ActorId);
-            TextRenderer.DrawText(g, item.Actor, Theme.Bold, new Rectangle(textX, top, Math.Max(1, titleRight - textX), lineHeight), actorColor, TextFlags);
-            textX += actorWidth + Theme.Dpi(5);
-        }
+        // The receipt is primary; the actual actor is secondary, never a fabricated AI identity.
 
         Color titleColor = item.Tone == Tone.Danger ? Theme.ErrorText : Theme.Text;
         TextRenderer.DrawText(g, item.Title, Theme.Body, new Rectangle(textX, top, Math.Max(1, titleRight - textX), lineHeight), titleColor, TextFlags);
@@ -830,7 +688,8 @@ internal sealed class FeedList : ListBox
             detailRight -= badgeSize.Width + Theme.Dpi(8);
         }
 
-        TextRenderer.DrawText(g, item.Detail, Theme.Small, new Rectangle(x, detailY, Math.Max(1, detailRight - x - Theme.Dpi(4)), lineHeight), Theme.Muted, TextFlags);
+        string detail = (item.Actor.Length > 0 ? item.Actor + " · " : "") + item.Detail;
+        TextRenderer.DrawText(g, detail, Theme.Small, new Rectangle(x, detailY, Math.Max(1, detailRight - x - Theme.Dpi(4)), lineHeight), Theme.Muted, TextFlags);
 
         if (isHovered || selected)
         {
@@ -856,192 +715,6 @@ internal sealed class FeedList : ListBox
         }
     }
 }
-
-internal sealed record AgentSummary(BoardAgent Agent, string? Task, int Edits, int ActiveJobs, int Errors, FeedItem[] Recent);
-
-/// <summary>Collapsible, live agent card: presence, role, current task; expands to stats, recent work and quick actions.</summary>
-internal sealed class AgentCard : Control
-{
-    private readonly RamcaButton message, permissions, resume;
-    private bool hover;
-    private const TextFormatFlags TextFlags = TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter;
-    private const TextFormatFlags MeasureFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter;
-    internal AgentSummary Data { get; private set; }
-    internal bool Expanded { get; private set; }
-    internal event Action<AgentCard>? Toggled;
-    private static int HeaderHeight => Theme.Dpi(58);
-
-    internal AgentCard(AgentSummary data, bool expanded, Action<BoardAgent> onMessage, Action<BoardAgent> onPermissions, Action<BoardAgent> onResume)
-    {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        Data = data;
-        Expanded = expanded;
-        Margin = new Padding(0, 0, 0, Theme.Dpi(8));
-        Cursor = Cursors.Hand;
-        Font = Theme.Body;
-
-        message = Theme.Button("Message", () => onMessage(Data.Agent), "chat", ButtonKind.Secondary, "Open a private conversation with this agent");
-        message.AutoSize = false;
-        message.Size = message.GetPreferredSize(Size.Empty);
-
-        permissions = Theme.IconButton("shield", () => onPermissions(Data.Agent), "Permissions — restrict shell, edits, Git, tasks and more", ButtonKind.Secondary);
-        resume = Theme.IconButton("link", () => onResume(Data.Agent), "Copy a resume invitation that reattaches this identity in a new chat", ButtonKind.Secondary);
-
-        Controls.Add(message);
-        Controls.Add(permissions);
-        Controls.Add(resume);
-        Theme.Tips.SetToolTip(this, "Click to expand or collapse this agent's recent work");
-        Relayout();
-    }
-
-    internal void Update(AgentSummary data)
-    {
-        Data = data;
-        Relayout();
-        Invalidate();
-    }
-
-    private int ExpandedHeight => HeaderHeight + Theme.Dpi(28) + Theme.Dpi(21) * Math.Max(1, Math.Min(4, Data.Recent.Length)) + Theme.Dpi(52);
-
-    private void Relayout()
-    {
-        int height = Expanded ? ExpandedHeight : HeaderHeight;
-        if (Height != height) Height = height;
-
-        foreach (Control button in Controls)
-        {
-            button.Visible = Expanded;
-        }
-
-        if (!Expanded) return;
-
-        int y = Height - Theme.Dpi(44);
-        int x = Theme.Dpi(12);
-        message.Location = new Point(x, y);
-        x += message.Width + Theme.Dpi(6);
-        permissions.Location = new Point(x, y);
-        x += permissions.Width + Theme.Dpi(6);
-        resume.Location = new Point(x, y);
-    }
-
-    protected override void OnMouseEnter(EventArgs e)
-    {
-        base.OnMouseEnter(e);
-        hover = true;
-        Invalidate();
-    }
-
-    protected override void OnMouseLeave(EventArgs e)
-    {
-        base.OnMouseLeave(e);
-        hover = false;
-        Invalidate();
-    }
-
-    protected override void OnMouseClick(MouseEventArgs e)
-    {
-        base.OnMouseClick(e);
-        if (e.Y > HeaderHeight) return;
-
-        Expanded = !Expanded;
-        Relayout();
-        Invalidate();
-        Toggled?.Invoke(this);
-    }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        Graphics g = e.Graphics;
-        Color parent = Theme.OpaqueParent(this);
-        g.Clear(parent);
-
-        BoardAgent agent = Data.Agent;
-        var (presence, presenceTone) = Fmt.Presence(agent.LastSeenAt);
-        Color fill = hover ? Theme.Raised : Theme.Panel;
-        Theme.FillRound(g, new Rectangle(0, 0, Width - 1, Height - 1), 9, fill, Theme.Border);
-
-        int pad = Theme.Dpi(12);
-        int avatarSize = Theme.Dpi(34);
-        var avatar = new Rectangle(pad, (HeaderHeight - avatarSize) / 2, avatarSize, avatarSize);
-        Theme.DrawAvatar(g, avatar, agent.Name, agent.Id);
-
-        SmoothingMode smoothing = g.SmoothingMode;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var ring = new SolidBrush(fill))
-        {
-            g.FillEllipse(ring, avatar.Right - Theme.Dpi(12), avatar.Bottom - Theme.Dpi(12), Theme.Dpi(13), Theme.Dpi(13));
-        }
-        using (var dot = new SolidBrush(Theme.ToneText(presenceTone)))
-        {
-            g.FillEllipse(dot, avatar.Right - Theme.Dpi(10), avatar.Bottom - Theme.Dpi(10), Theme.Dpi(9), Theme.Dpi(9));
-        }
-        g.SmoothingMode = smoothing;
-
-        int x = avatar.Right + Theme.Dpi(10);
-        int chevronX = Width - pad - Theme.Dpi(16);
-        int nameWidth = TextRenderer.MeasureText(g, agent.Name, Theme.Bold, Size.Empty, MeasureFlags).Width;
-        TextRenderer.DrawText(g, agent.Name, Theme.Bold, new Rectangle(x, Theme.Dpi(9), Math.Max(1, chevronX - x), Theme.Dpi(20)), Theme.Text, TextFlags);
-
-        int pillX = Math.Min(x + nameWidth + Theme.Dpi(8), Math.Max(x, chevronX - Theme.Dpi(70)));
-        Theme.DrawPill(g, new Rectangle(pillX, Theme.Dpi(10), Math.Max(24, chevronX - pillX - Theme.Dpi(4)), Theme.Dpi(18)),
-            Fmt.Role(agent.Role), Fmt.RoleTone(agent.Role), null, false, fill);
-
-        string task = Data.Task is null ? "No active task" : Data.Task;
-        TextRenderer.DrawText(g, presence + "  ·  " + task, Theme.Small, new Rectangle(x, Theme.Dpi(31), Math.Max(1, chevronX - x), Theme.Dpi(18)), Theme.Muted, TextFlags);
-
-        string chevronIcon = Expanded ? "chevron-up" : "chevron-down";
-        Glyph.Draw(g, chevronIcon, new Rectangle(chevronX, (HeaderHeight - Theme.Dpi(16)) / 2, Theme.Dpi(16), Theme.Dpi(16)), Theme.Muted);
-
-        if (!Expanded) return;
-
-        using (var line = new Pen(Theme.Border))
-        {
-            g.DrawLine(line, pad, HeaderHeight - 1, Width - pad, HeaderHeight - 1);
-        }
-
-        int sx = pad;
-        int sy = HeaderHeight + Theme.Dpi(5);
-        int lineHeight = Theme.Dpi(20);
-
-        void Segment(string text, Color color, Font font)
-        {
-            int width = TextRenderer.MeasureText(g, text, font, Size.Empty, MeasureFlags).Width;
-            TextRenderer.DrawText(g, text, font, new Rectangle(sx, sy, width + 2, lineHeight), color, TextFlags);
-            sx += width + Theme.Dpi(10);
-        }
-
-        Segment(Fmt.Plural(Data.Edits, "edit"), Theme.Text, Theme.SmallBold);
-        Segment(Fmt.Plural(Data.ActiveJobs, "active job"), Data.ActiveJobs > 0 ? Theme.AccentText : Theme.Muted, Theme.SmallBold);
-        Segment(Fmt.Plural(Data.Errors, "error"), Data.Errors > 0 ? Theme.ErrorText : Theme.Muted, Theme.SmallBold);
-
-        int y = HeaderHeight + Theme.Dpi(28);
-        if (Data.Recent.Length == 0)
-        {
-            TextRenderer.DrawText(g, "No recent activity in this snapshot", Theme.Small, new Rectangle(pad, y, Width - pad * 2, lineHeight), Theme.Faint, TextFlags);
-        }
-
-        foreach (FeedItem item in Data.Recent.Take(4))
-        {
-            string time = Fmt.Time(item.At);
-            int timeWidth = TextRenderer.MeasureText(g, time, Theme.Small, Size.Empty, MeasureFlags).Width;
-            TextRenderer.DrawText(g, time, Theme.Small, new Rectangle(pad, y, timeWidth + 2, lineHeight), Theme.Faint, TextFlags);
-
-            int glyphSize = Theme.Dpi(13);
-            int iconX = pad + timeWidth + Theme.Dpi(8);
-            Tone iconTone = item.Tone == Tone.Neutral ? Tone.Muted : item.Tone;
-            Glyph.Draw(g, item.Icon, new Rectangle(iconX, y + (lineHeight - glyphSize) / 2, glyphSize, glyphSize), Theme.ToneText(iconTone));
-
-            string title = item.Title + (item.Detail.Length > 0 ? " — " + item.Detail : "");
-            Color titleColor = item.Tone == Tone.Danger ? Theme.ErrorText : Theme.Text;
-            TextRenderer.DrawText(g, title, Theme.Small,
-                new Rectangle(iconX + glyphSize + Theme.Dpi(6), y, Math.Max(1, Width - iconX - glyphSize - pad - Theme.Dpi(6)), lineHeight),
-                titleColor, TextFlags);
-            y += Theme.Dpi(21);
-        }
-    }
-}
-
-/// <summary>One lane of the task board. Cards show title, owner, lease and revision.</summary>
 internal sealed class TaskColumn : Panel
 {
     private readonly ListBox list = new() { DrawMode = DrawMode.OwnerDrawFixed, BorderStyle = BorderStyle.None, IntegralHeight = false, Dock = DockStyle.Fill };

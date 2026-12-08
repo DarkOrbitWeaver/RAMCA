@@ -14,28 +14,30 @@ internal sealed partial class MainWindow:Form
     private WorkbenchHost Host=>host??throw new InvalidOperationException("RAMCA is starting.");
     private readonly CancellationTokenSource lifetime=new();
     private readonly System.Windows.Forms.Timer timer=new(){Interval=500};
-    private readonly ComboBox workspacePicker=Theme.Combo(),roomPicker=Theme.Combo();
+    private readonly ComboBox workspacePicker=Theme.Combo();
     private readonly Pill serverPill=new("Starting…",Tone.Muted,true),gitPill=new("Git · not checked",Tone.Muted);
     private readonly Label status=Theme.Label("Starting RAMCA…",true,Theme.Small),statusRight=Theme.Label("",true,Theme.Small),endpointLabel=Theme.Label("",true,Theme.Small);
     private readonly IconView statusIcon=new("info",Tone.Muted,16){Soft=false};
-    private readonly Panel content=Theme.Surface(Theme.Base),approval=Theme.Surface(Theme.ApprovalSurface);
+    private readonly Panel approval=Theme.Surface(Theme.ApprovalSurface);
     private readonly Label approvalText=Theme.Label("",false,Theme.Body);
     private readonly IconView approvalIcon=new("shield",Tone.Warning,30);
-    private readonly RamcaButton approveButton,declineButton,pauseButton,inviteButton,paletteButton,newRoomButton,sidebarToggle,publicSwitch,publicKeysButton;
+    private readonly RamcaButton approveButton,declineButton,pauseButton,inviteButton,publicSwitch;
     private Task? publicAccessTask;
-    private readonly Panel sidebar=Theme.Surface(Theme.Bar);
-    private readonly FlowLayoutPanel navPanel=Theme.Flow(true),sidebarAgents=Theme.Flow(true);
     private readonly Dictionary<string,Control> pages=new();
-    private readonly Dictionary<string,RamcaButton> nav=new();
-    private readonly List<Label> navHeaders=[];
-    private readonly TableLayoutPanel shell,body;
-    private readonly SplitContainer chatSplit=Theme.Split(first:560);
-    private readonly ChatPane primaryChat,secondaryChat;
+    private readonly TableLayoutPanel shell;
+    private readonly SplitContainer workspaceSplit=Theme.Split(first:480);
+    private readonly Label inspectorTitle=Theme.Label("",false,Theme.Title);
+    private readonly Panel inspectorBody=Theme.Surface(Theme.Base);
+    private SplitContainer? chatSplit;
+    private ChatPane? firstChat,secondChat;
+    private ChatPane primaryChat { get { EnsureChat(); return firstChat!; } }
+    private ChatPane secondaryChat { get { EnsureChat(); return secondChat!; } }
+    private bool narrowInspector;
     private readonly Toast toast=new();
     private Snapshot snapshot=Snapshot.Empty;
     private string page="Home";
     private string? selectedRoomId;
-    private bool selecting,closing,closeReady,loading,actionRunning,sidebarCompact;
+    private bool selecting,closing,closeReady,loading,actionRunning;
     private int dirty=1,ticks;
     private Task? refreshTask,startTask,actionTask;
     private string? approvalId;
@@ -67,52 +69,45 @@ internal sealed partial class MainWindow:Form
         ("Settings","settings","MANAGE","Ctrl+,","Connection, autonomy, appearance and resources"),
     ];
 
-    private static bool SecondaryPage(string name) => name is "Candidates" or "Console" or "Workspaces";
     private static string PageLabel(string name) => name switch
     {
-        "Home" => "Overview", "Team" => "Agents", "Candidates" => "Proposed changes",
+        "Home" => "Activity", "Activity" => "History", "Chat" => "Messages", "Team" => "Agents", "Candidates" => "Review proposals", "ReadBatch" => "Source inspection",
         "Workspaces" => "Projects", _ => name
     };
-    private static string ParentPage(string name) => name switch
-    {
-        "Candidates" => "Changes", "Console" => "Activity", "Workspaces" => "Home", _ => name
-    };
-
     internal MainWindow(PortablePaths paths,bool smoke=false)
     {
         this.paths=paths;this.smoke=smoke;
         Text="RAMCA";BackColor=Theme.Base;ForeColor=Theme.Text;Font=Theme.Body;
-        AutoScaleMode=AutoScaleMode.Dpi;MinimumSize=new Size(1060,680);Size=new Size(1280,840);
+        AutoScaleMode=AutoScaleMode.Dpi;MinimumSize=new Size(650,440);Size=new Size(940,720);
         StartPosition=FormStartPosition.CenterScreen;KeyPreview=true;
         Theme.BlockedNotice=reason=>SetStatus(reason,Tone.Warning);
-        shell=Theme.Rows(56,0,-1,28);Controls.Add(shell);Controls.Add(toast);
+        shell=Theme.Rows(48,0,-1,26);Controls.Add(shell);Controls.Add(toast);
 
-        // Header: context (workspace › room) on the left, state + the few global actions on the right.
-        var header=Theme.Surface(Theme.Bar);header.Padding=new Padding(12,10,10,8);
-        var top=Theme.Cols(-1,Theme.Auto);
-        var left=Theme.Flow();
-        var logo=new IconView("logo",Tone.Accent,24){Soft=false,Margin=new Padding(0,5,8,0)};left.Controls.Add(logo);
-        var brand=Theme.Label("RAMCA",false,Theme.Title);brand.Margin=new Padding(0,6,18,0);left.Controls.Add(brand);
-        workspacePicker.Width=190;workspacePicker.Margin=new Padding(0,4,0,0);
-        Theme.Tip(workspacePicker,"Workspace you are viewing. Connected agents stay pinned to their own workspace.");left.Controls.Add(workspacePicker);
-        left.Controls.Add(Theme.IconButton("folder",()=>{if(host is not null)Navigate("Workspaces");},"Manage trusted projects"));
-        var chevron=Theme.Label("›",true,Theme.Title);chevron.Margin=new Padding(8,4,8,0);left.Controls.Add(chevron);
-        roomPicker.Width=132;roomPicker.Margin=new Padding(0,4,4,0);
-        Theme.Tip(roomPicker,"Board room. Chat, tasks, team and pins belong to the selected room.");left.Controls.Add(roomPicker);
-        newRoomButton=Theme.IconButton("plus",CreateRoom,"New room…");left.Controls.Add(newRoomButton);
+        // A single workspace toolbar; administration is an explicit overflow.
+        var header=Theme.Surface(Theme.Bar);header.Padding=new Padding(8,6,8,4);
+        var top=Theme.Cols(258,-1,Theme.Auto);
+        var left=Theme.Cols(30,-1,36);
+        var logo=new IconView("logo",Tone.Accent,22){Soft=false,Margin=new Padding(0,4,4,0)};
+        left.Controls.Add(logo,0,0);
+        workspacePicker.Dock=DockStyle.Fill;workspacePicker.Margin=new Padding(0,2,4,0);
+        Theme.Tip(workspacePicker,"Workspace being viewed. Agents remain pinned to their own project.");
+        left.Controls.Add(workspacePicker,1,0);
+        left.Controls.Add(Theme.IconButton("folder",()=>Navigate("Workspaces"),"Manage trusted projects"),2,0);
         top.Controls.Add(left,0,0);
         var right=Theme.Flow();
-        Theme.Tip(serverPill,"Listener state. Paused means new write operations are refused until you resume.");
+        Theme.Tip(serverPill,"Listener state, not proof an external chat is attached.");
         right.Controls.Add(serverPill);
-        publicSwitch=Theme.Button("Public off",TogglePublicAccess,"lock",ButtonKind.Secondary,"Disable or enable public invitations. Private ChatGPT and local owner clients are unaffected.");
-        publicKeysButton=Theme.IconButton("key",OpenPublicKeys,"Manage public invitation keys");
-        right.Controls.Add(publicSwitch);right.Controls.Add(publicKeysButton);
-        paletteButton=Theme.IconButton("search",OpenPalette,"Find anything (Ctrl+K)",ButtonKind.Secondary);
-        pauseButton=Theme.IconButton("pause",TogglePause,"Pause new write operations for every agent (Ctrl+Shift+P)",ButtonKind.Secondary);
-        inviteButton=Theme.Button("Connect",OpenConnections,"invite",ButtonKind.Primary,"Connect an assistant or manage existing connections");
-        right.Controls.Add(paletteButton);right.Controls.Add(pauseButton);right.Controls.Add(inviteButton);
-        top.Controls.Add(right,1,0);header.Controls.Add(top);shell.Controls.Add(header,0,0);
-
+        publicSwitch=Theme.Button("Public off",TogglePublicAccess,"lock",ButtonKind.Ghost,"Turn public access on or off. Off revokes all public keys; private ChatGPT is unaffected.");
+        right.Controls.Add(publicSwitch);
+        pauseButton=Theme.IconButton("pause",TogglePause,"Pause new write operations (Ctrl+Shift+P)",ButtonKind.Ghost);
+        inviteButton=Theme.Button("Connect",OpenConnections,"invite",ButtonKind.Primary,"Connect an assistant or manage connections");
+        right.Controls.Add(pauseButton);right.Controls.Add(inviteButton);
+        RamcaButton? overflow=null;
+        overflow=Theme.IconButton("more",()=>ShowWorkspaceMenu(overflow!),"Workspace tools and settings");
+        right.Controls.Add(overflow);
+        top.Controls.Add(right,2,0);header.Controls.Add(top);shell.Controls.Add(header,0,0);
+        void FitWorkspace(){int width=Math.Clamp(top.ClientSize.Width-right.PreferredSize.Width-8,135,258);if(Math.Abs(top.ColumnStyles[0].Width-width)>1)top.ColumnStyles[0].Width=width;}
+        top.SizeChanged+=(_,_)=>FitWorkspace();right.SizeChanged+=(_,_)=>FitWorkspace();
         // Approval banner (hidden unless something needs an owner decision).
         var ap=Theme.Cols(Theme.Auto,-1,Theme.Auto,Theme.Auto);ap.Padding=new Padding(14,8,10,8);
         approvalIcon.Margin=new Padding(0,2,12,0);
@@ -122,54 +117,38 @@ internal sealed partial class MainWindow:Form
         ap.Controls.Add(approvalIcon,0,0);ap.Controls.Add(approvalText,1,0);ap.Controls.Add(approveButton,2,0);ap.Controls.Add(declineButton,3,0);
         approval.Controls.Add(ap);shell.Controls.Add(approval,0,1);approval.Visible=false;
 
-        // Sidebar: grouped navigation with live badges, then people with presence.
-        body=Theme.Cols(212,-1);
-        sidebar.Padding=new Padding(10,10,10,8);
-        var sidebarLayout=Theme.Rows(Theme.Auto,-1,40);
-        string? group=null;
-        foreach(var item in NavItems.Where(item=>!SecondaryPage(item.Name)))
-        {
-            if(item.Group!=group)
-            {
-                group=item.Group;var h=Theme.Label(group,true,Theme.Caption);
-                h.Margin=new Padding(8,navHeaders.Count==0?2:12,0,4);navHeaders.Add(h);navPanel.Controls.Add(h);
-            }
-            var name=item.Name;
-            var b=Theme.Button(PageLabel(name),()=>Navigate(name),item.Icon,ButtonKind.Ghost,item.Tip+"  ("+item.Key+")");
-            b.NavStyle=true;b.AutoSize=false;b.Size=new Size(190,34);b.Margin=new Padding(0,0,0,2);
-            nav[name]=b;navPanel.Controls.Add(b);
-        }
-        sidebarLayout.Controls.Add(navPanel,0,0);
-        var people=Theme.Surface(Theme.Bar);people.AutoScroll=true;sidebarAgents.Dock=DockStyle.Top;people.Controls.Add(sidebarAgents);
-        sidebarLayout.Controls.Add(people,0,1);
-        sidebarToggle=Theme.Button("Collapse",ToggleSidebar,"sidebar",ButtonKind.Ghost,"Collapse the sidebar to icons (Ctrl+B)");
-        sidebarToggle.AutoSize=false;sidebarToggle.Size=new Size(190,32);
-        sidebarLayout.Controls.Add(sidebarToggle,0,2);
-        sidebar.Controls.Add(sidebarLayout);
-        body.Controls.Add(sidebar,0,0);content.Padding=new Padding(18,12,18,12);body.Controls.Add(content,1,0);shell.Controls.Add(body,0,2);
+        // Timeline stays mounted; contextual inspection opens beside it at wide sizes
+        // and occupies the work area on narrow windows. No permanent navigation rail.
+        workspaceSplit.Panel1MinSize=180;workspaceSplit.Panel2MinSize=260;
+        workspaceSplit.Panel2Collapsed=true;
+        var home=CreateHome();pages["Home"]=home;home.Dock=DockStyle.Fill;
+        workspaceSplit.Panel1.Controls.Add(home);
+        var inspector=Theme.Rows(36,-1);inspector.BackColor=Theme.Base;
+        var inspectorHeader=Theme.Cols(-1,36);
+        inspectorTitle.Margin=new Padding(10,6,0,0);inspectorTitle.AutoEllipsis=true;
+        inspectorHeader.Controls.Add(inspectorTitle,0,0);
+        inspectorHeader.Controls.Add(Theme.IconButton("close",()=>Navigate("Home"),"Close inspector and return to activity (Esc)"),1,0);
+        inspector.Controls.Add(inspectorHeader,0,0);
+        inspectorBody.Padding=new Padding(8,2,8,8);
+        inspector.Controls.Add(inspectorBody,0,1);
+        workspaceSplit.Panel2.Controls.Add(inspector);
+        shell.Controls.Add(workspaceSplit,0,2);
 
         // Status bar: transient message with tone icon; persistent listener and counters.
         var bottom=Theme.Surface(Theme.Bar);bottom.Padding=new Padding(10,2,10,0);
-        var bar=Theme.Cols(Theme.Auto,-1,Theme.Auto,Theme.Auto);
+        var bar=Theme.Cols(Theme.Auto,-1,Theme.Auto);
         statusIcon.Margin=new Padding(0,5,6,0);bar.Controls.Add(statusIcon,0,0);
         status.AutoSize=false;status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleLeft;status.AutoEllipsis=true;bar.Controls.Add(status,1,0);
         endpointLabel.Cursor=Cursors.Hand;endpointLabel.Click+=(_,_)=>CopyEndpoint();
-        Theme.Tip(endpointLabel,"Local listener. Click to copy the MCP endpoint.");bar.Controls.Add(endpointLabel,2,0);
-        bar.Controls.Add(statusRight,3,0);
+        Theme.Tip(endpointLabel,"Local listener. Click to copy the MCP endpoint.");
+        bar.Controls.Add(statusRight,2,0);
         bottom.Controls.Add(bar);shell.Controls.Add(bottom,0,3);
 
-        primaryChat=new ChatPane(PostMessage,LoadOlder,()=>ToggleSplit(true),false,ShowPins);
-        secondaryChat=new ChatPane(PostMessage,LoadOlder,()=>ToggleSplit(false),true,ShowPins);
-        chatSplit.Panel1.Controls.Add(primaryChat);chatSplit.Panel2.Controls.Add(secondaryChat);chatSplit.Panel2Collapsed=true;
-        pages["Chat"]=chatSplit;
-        pages["Home"]=CreateHome();
-
-        workspacePicker.DisplayMember="Name";roomPicker.DisplayMember="Name";
+        workspacePicker.DisplayMember="Name";
         workspacePicker.SelectedIndexChanged+=(_,_)=>{if(!selecting&&workspacePicker.SelectedItem is WorkspaceEntry w)SelectWorkspace(w.Path);};
-        roomPicker.SelectedIndexChanged+=(_,_)=>{if(!selecting&&roomPicker.SelectedItem is BoardRoom r){selectedRoomId=r.Id;InvalidateSnapshot();SetStatus("Viewing room "+r.Name);}};
         timer.Tick+=(_,_)=>Tick();
         Shown+=(_,_)=>{NativeAppearance.Apply(this);startTask=Start();};
-        Resize+=(_,_)=>toast.Reposition();
+        Resize+=(_,_)=>{toast.Reposition();LayoutInspector();};
         FormClosing+=OnClosing;
         KeyDown+=OnShortcut;
         Navigate("Home");SetReady(false);
@@ -188,7 +167,8 @@ internal sealed partial class MainWindow:Form
             case Keys.I when e.Control:_=QuickShare(!(e.Alt||e.Shift));break;
             case Keys.R when e.Control:InvalidateSnapshot();SetStatus("Refreshing…");break;
             case Keys.N when e.Control:NewTask();break;
-            case Keys.B when e.Control:ToggleSidebar();break;
+            case Keys.B when e.Control:Navigate("Home");break;
+            case Keys.Escape when page!="Home" && page!="Console":Navigate("Home");break;
             case Keys.P when e.Control&&e.Shift:TogglePause();break;
             case Keys.Oemtilde when e.Control:Navigate("Console");consoleInput?.Focus();break;
             case Keys.Oemcomma when e.Control:Navigate("Settings");break;
@@ -262,8 +242,8 @@ internal sealed partial class MainWindow:Form
     }
     private void SetReady(bool ready)
     {
-        foreach(var b in new[]{pauseButton,inviteButton,paletteButton,newRoomButton,publicSwitch,publicKeysButton})b.BlockedReason=ready?null:"RAMCA is still starting.";
-        workspacePicker.Enabled=ready;roomPicker.Enabled=ready;sidebar.Enabled=ready;
+        foreach(var b in new[]{pauseButton,inviteButton,publicSwitch})b.BlockedReason=ready?null:"RAMCA is still starting.";
+        workspacePicker.Enabled=ready;
     }
     private void InvalidateSnapshot()=>Interlocked.Exchange(ref dirty,1);
     private void Tick()
@@ -280,11 +260,11 @@ internal sealed partial class MainWindow:Form
     {
         if(loading||host is null||closing)return;
         loading=true;
-        var wanted=selectedRoomId;var ws=Host.Guard.ActiveWorkspace;
+        var wanted=selectedRoomId;var ws=Host.Guard.ActiveWorkspace;var requestedPage=page;var requestedHistory=historyPages;
         try
         {
-            var next=await Task.Run(()=>ReadSnapshot(ws,wanted),lifetime.Token);
-            if(closing||Host.Guard.ActiveWorkspace!=ws||selectedRoomId!=wanted){InvalidateSnapshot();return;}
+            var next=await Task.Run(()=>ReadSnapshot(ws,wanted,requestedPage,requestedHistory),lifetime.Token);
+            if(closing||Host.Guard.ActiveWorkspace!=ws||selectedRoomId!=wanted||requestedPage!=page||requestedHistory!=historyPages){InvalidateSnapshot();return;}
             snapshot=next;selectedRoomId=next.Room?.Id;
             ApplySnapshot(next);
         }
@@ -292,7 +272,7 @@ internal sealed partial class MainWindow:Form
         catch(Exception ex){SetStatus("Refresh failed: "+Host.Credentials.Redact(ex.Message),true);}
         finally{loading=false;}
     }
-    private Snapshot ReadSnapshot(string? ws,string? roomId)
+    private Snapshot ReadSnapshot(string? ws,string? roomId,string requestedPage,int historyPageCount)
     {
         var workspaces=Host.Config.TrustedWorkspaces.ToArray();
         if(ws is null||!Directory.Exists(ws))return Snapshot.Empty with{Workspace=ws,Workspaces=workspaces};
@@ -301,19 +281,25 @@ internal sealed partial class MainWindow:Form
         var candidates=Host.Candidates.ListForSupervisor(ws).ToArray();
         var roots=new[]{ws}.Concat(candidates.OrderByDescending(c=>c.State!="archived").ThenByDescending(c=>c.UpdatedUtc)
             .Take(255).Select(c=>Path.Combine(paths.SandboxDir,"ramca-candidates",c.Id))).ToArray();
+        T[] History<T>(Func<int,IReadOnlyList<T>> read) => Enumerable.Range(0,historyPageCount)
+            .SelectMany(i=>read(i*100)).ToArray();
+        var activeJobs=Host.Database.ListJobs(status:"running",limit:100,includeResult:false,workspaces:roots)
+            .Concat(Host.Database.ListJobs(status:"queued",limit:100,includeResult:false,workspaces:roots));
+        var recentJobs=History(offset=>Host.Database.ListJobs(limit:100,includeResult:false,workspaces:roots,offset:offset));
         return new Snapshot(ws,workspaces,rooms,room,
             room is null?[]:Host.Board.ListAgents(room,100).ToArray(),
-            room is null?[]:Host.Board.ReadLatestEvents(room,100).ToArray(),
-            room is null?new Dictionary<string,long>():Host.Board.ListAcknowledgments(room),
+            room is null?[]:History(offset=>Host.Board.ReadLatestEvents(room,100,offset)),
+            room is null||requestedPage!="Chat"?new Dictionary<string,long>():Host.Board.ListAcknowledgments(room),
             room is null?[]:Host.Board.ListTasks(room,100).ToArray(),
-            room is null?[]:Host.Board.ListPins(room,100).ToArray(),
-            Host.Database.ListRecentEdits(limit:100,workspaces:roots).ToArray(),candidates,
-            Host.Database.ListJobs(limit:100,includeResult:false,workspaces:roots).ToArray(),
-            Host.Database.ListToolCalls(limit:100,workspaces:roots).ToArray(),Host.Database.ListSessions(limit:100,workspaces:roots).ToArray(),
+            [],
+            History(offset=>Host.Database.ListRecentEdits(limit:100,workspaces:roots,offset:offset)),candidates,
+            activeJobs.Concat(recentJobs).DistinctBy(j=>j.Id).ToArray(),
+            History(offset=>Host.Database.ListToolCalls(limit:100,workspaces:roots,offset:offset)),
+            requestedPage=="Activity"?Host.Database.ListSessions(limit:100,workspaces:roots).ToArray():[],
             Host.Database.ListWorkspaceGitCheckpoints(ws,50).ToArray());
     }
     private static bool Same(string? a,string? b)=>string.Equals(a,b,StringComparison.OrdinalIgnoreCase);
-    private string AgentName(string id)=>id=="owner"?"You":snapshot.Agents.FirstOrDefault(a=>a.Id==id)?.Name??(id.StartsWith("agent_")?id:"Local");
+    private string AgentName(string id)=>id=="owner"?"You":snapshot.Agents.FirstOrDefault(a=>a.Id==id)?.Name??(id.StartsWith("agent_")?Fmt.Short(id):"Direct / local");
     private string? AgentIdOrNull(string id)=>snapshot.Agents.Any(a=>a.Id==id)||id=="owner"?id:null;
     private string RelativeCandidate(string ws)=>snapshot.Candidates.FirstOrDefault(c=>Same(Path.Combine(paths.SandboxDir,"ramca-candidates",c.Id),ws))?.Title??"Shared checkout";
     private string WorkspaceName(string? path)=>path is null?"No workspace":snapshot.Workspaces.FirstOrDefault(w=>Same(w.Path,path))?.Name??Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
@@ -325,12 +311,9 @@ internal sealed partial class MainWindow:Form
             if(!workspacePicker.Items.Cast<WorkspaceEntry>().Select(w=>(w.Name,w.Path)).SequenceEqual(s.Workspaces.Select(w=>(w.Name,w.Path))))
             {workspacePicker.Items.Clear();workspacePicker.Items.AddRange(s.Workspaces);}
             workspacePicker.SelectedIndex=Array.FindIndex(s.Workspaces,w=>Same(w.Path,s.Workspace));
-            if(!roomPicker.Items.Cast<BoardRoom>().SequenceEqual(s.Rooms)){roomPicker.Items.Clear();roomPicker.Items.AddRange(s.Rooms);}
-            roomPicker.SelectedIndex=Array.FindIndex(s.Rooms,r=>r.Id==s.Room?.Id);
         }finally{selecting=false;}
-        primaryChat.UpdateState(s.Room,s.Agents,s.Events,s.Acks);
-        if(!chatSplit.Panel2Collapsed)secondaryChat.UpdateState(s.Room,s.Agents,s.Events,s.Acks);
-        UpdateSidebar(s.Agents);
+        if(page=="Chat")UpdateChat();
+        UpdateHome();
         UpdatePages();
         bool paused=Host.Registry.IsPaused;
         serverPill.Set(paused?"Writes paused":"Online",paused?Tone.Warning:Tone.Success,
@@ -344,86 +327,73 @@ internal sealed partial class MainWindow:Form
         UpdatePublicControls();
         if(!Same(lastGitWorkspace,s.Workspace)){lastGitWorkspace=s.Workspace;gitPill.Set("Git · not checked",Tone.Muted,"Use Workspaces › Git status to inspect the branch.");}
         var activeJobs=s.Jobs.Count(j=>j.Status is "running" or "queued");
-        statusRight.Text=$"{Fmt.Plural(s.Agents.Length,"agent")}  ·  {Fmt.Plural(activeJobs,"active job")}  ·  {Host.Registry.TotalInvocations} calls";
-        UpdateNavBadges(s);
-        if(DateTimeOffset.UtcNow>=statusUntil){status.ForeColor=Theme.Muted;statusIcon.Set("info",Tone.Muted);status.Text=s.Workspace is null?"Add or select a trusted workspace to begin.":WorkspaceName(s.Workspace)+" · "+(s.Room?.Name??"no room");}
+        statusRight.Text=activeJobs>0?Fmt.Plural(activeJobs,"active job"):"";
+        if(DateTimeOffset.UtcNow>=statusUntil){status.ForeColor=Theme.Muted;statusIcon.Set("info",Tone.Muted);status.Text=s.Workspace is null?"Add or select a trusted workspace to begin.":"Listening · "+WorkspaceName(s.Workspace);}
     }
-    private int RecentErrors(Snapshot s)
+    private void EnsureChat()
     {
-        var since=DateTimeOffset.UtcNow.AddHours(-24);
-        return s.Calls.Count(c=>!c.Success&&c.CreatedAtUtc>=since)+s.Jobs.Count(j=>Fmt.JobStatus(j.Status).Tone==Tone.Danger&&j.CreatedAtUtc>=since);
+        if(chatSplit is not null)return;
+        chatSplit=Theme.Split(first:560);
+        firstChat=new ChatPane(PostMessage,LoadOlder,()=>ToggleSplit(true),false,ShowPins);
+        secondChat=new ChatPane(PostMessage,LoadOlder,()=>ToggleSplit(false),true,ShowPins);
+        chatSplit.Panel1.Controls.Add(firstChat);chatSplit.Panel2.Controls.Add(secondChat);
+        chatSplit.Panel2Collapsed=true;
+        pages["Chat"]=chatSplit;
     }
-    private void UpdateNavBadges(Snapshot s)
+    private void UpdateChat()
     {
-        void Badge(string name,int count,Tone tone)
+        EnsureChat();
+        primaryChat.UpdateState(snapshot.Room,snapshot.Agents,snapshot.Events,snapshot.Acks);
+        if(!chatSplit!.Panel2Collapsed)secondaryChat.UpdateState(snapshot.Room,snapshot.Agents,snapshot.Events,snapshot.Acks);
+    }
+    private void LayoutInspector()
+    {
+        if(page=="Home")
         {
-            if(!nav.TryGetValue(name,out var b))return;
-            var text=count>0?(count>99?"99+":count.ToString()):null;
-            if(b.Badge!=text||b.BadgeTone!=tone){b.Badge=text;b.BadgeTone=tone;b.Dot=sidebarCompact&&text is not null?tone:null;b.Invalidate();}
+            workspaceSplit.Panel1Collapsed=false;workspaceSplit.Panel2Collapsed=true;return;
         }
-        Badge("Chat",primaryChat.UnreadTotal,Tone.Accent);
-        int blocked=s.Tasks.Count(t=>t.Status=="blocked");
-        Badge("Tasks",blocked>0?blocked:s.Tasks.Count(t=>t.Status is "open" or "in_progress"),blocked>0?Tone.Danger:Tone.Neutral);
-        Badge("Changes",s.Candidates.Count(c=>c.State=="submitted"),Tone.Warning);
-        var errors=RecentErrors(s);
-        Badge("Activity",errors>0?errors:s.Jobs.Count(j=>j.Status is "running" or "queued")+(consoleTask is {IsCompleted:false}?1:0),errors>0?Tone.Danger:Tone.Accent);
-        Badge("Team",s.Agents.Count(a=>Fmt.Presence(a.LastSeenAt).Tone==Tone.Success),Tone.Success);
-        Badge("Console",consoleTask is {IsCompleted:false}?1:0,Tone.Accent);
-    }
-    private string sidebarSignature="";
-    private void UpdateSidebar(BoardAgent[] agents)
-    {
-        var sig=string.Join("|",agents.Select(a=>a.Id+a.Name+a.Role+Fmt.Presence(a.LastSeenAt).Tone))+sidebarCompact;
-        if(sig==sidebarSignature)return;sidebarSignature=sig;
-        foreach(Control c in sidebarAgents.Controls.Cast<Control>().ToArray())c.Dispose();
-        sidebarAgents.Controls.Clear();
-        if(sidebarCompact||agents.Length==0)return;
-        var header=Theme.Section("People");header.Margin=new Padding(8,10,0,4);sidebarAgents.Controls.Add(header);
-        foreach(var a in agents.OrderByDescending(a=>a.Role=="coordinator").ThenBy(a=>a.Name,StringComparer.OrdinalIgnoreCase))
-        {
-            var (presence,tone)=Fmt.Presence(a.LastSeenAt);var id=a.Id;
-            var b=Theme.Button(a.Name,()=>{Navigate("Chat");primaryChat.SelectAgent(id);},"",ButtonKind.Ghost,
-                $"{Fmt.Role(a.Role)} · {presence} · last seen {Fmt.Ago(a.LastSeenAt)}\nClick to message privately.");
-            b.AvatarId=a.Id;b.Dot=tone;b.AutoSize=false;b.Size=new Size(190,32);b.Margin=new Padding(0,0,0,2);
-            sidebarAgents.Controls.Add(b);
-        }
-
-    }
-    private void ToggleSidebar()
-    {
-        sidebarCompact=!sidebarCompact;
-        body.ColumnStyles[0].Width=sidebarCompact?62:212;
-        foreach(var b in nav.Values){b.IconOnly=sidebarCompact;b.Size=sidebarCompact?new Size(42,36):new Size(190,34);b.Dot=sidebarCompact&&b.Badge is not null?b.BadgeTone:null;b.Invalidate();}
-        foreach(var h in navHeaders)h.Visible=!sidebarCompact;
-        sidebarToggle.IconOnly=sidebarCompact;sidebarToggle.Size=sidebarCompact?new Size(42,32):new Size(190,32);
-        sidebarToggle.Tip=sidebarCompact?"Expand the sidebar (Ctrl+B)":"Collapse the sidebar to icons (Ctrl+B)";
-        sidebar.Padding=sidebarCompact?new Padding(10,10,6,8):new Padding(10,10,10,8);
-        sidebarSignature="";UpdateSidebar(snapshot.Agents);
+        bool narrow=ClientSize.Width<1200 || page is "Settings" or "Workspaces" or "Chat" or "Tasks" or "Team";
+        workspaceSplit.Panel2Collapsed=false;
+        if(narrow){workspaceSplit.Panel1Collapsed=true;narrowInspector=true;return;}
+        bool reset=narrowInspector||workspaceSplit.Panel1Collapsed;
+        workspaceSplit.Panel1Collapsed=false;
+        if(reset && workspaceSplit.Width>700)workspaceSplit.SplitterDistance=Math.Clamp(workspaceSplit.Width/3,180,workspaceSplit.Width-270);
+        narrowInspector=false;
     }
     private Control CreatePage(string name)=>name switch
     {
         "Workspaces"=>CreateWorkspaces(),"Changes"=>CreateChanges(),"Tasks"=>CreateTasks(),"Candidates"=>CreateCandidates(),
-        "Activity"=>CreateActivity(),"Team"=>CreateTeam(),"Settings"=>CreateSettings(),"Console"=>CreateConsole(),
+        "Activity"=>CreateActivity(),"Team"=>CreateTeam(),"Settings"=>CreateSettings(),"Console"=>CreateConsole(),"ReadBatch"=>CreateReadBatch(),
         _=>throw new ArgumentException("Unknown page.")
     };
     private void Navigate(string name)
     {
+        if(name=="Chat")EnsureChat();
         if(!pages.TryGetValue(name,out var view)){view=CreatePage(name);pages.Add(name,view);}
-        page=name;content.SuspendLayout();
-        foreach(Control c in content.Controls)c.Visible=false;
-        if(!content.Controls.Contains(view)){view.Dock=DockStyle.Fill;content.Controls.Add(view);}
-        view.Visible=true;view.BringToFront();content.ResumeLayout();
-        foreach(var (n,b) in nav){b.Selected=n==ParentPage(name);b.Invalidate();}
-        Text=name=="Home"?"RAMCA":"RAMCA — "+PageLabel(name);
-        UpdatePages();
-        if(name=="Chat"&&host is not null){primaryChat.MarkRead();UpdateNavBadges(snapshot);}
+        page=name;
+        if(editInspectorSplit is not null)editInspectorSplit.Panel1Collapsed=false;
+        if(candidateInspectorSplit is not null)candidateInspectorSplit.Panel1Collapsed=false;
+        if(activityInspectorSplit is not null)activityInspectorSplit.Panel1Collapsed=false;
+        if(name!="Home")
+        {
+            inspectorBody.SuspendLayout();
+            foreach(Control c in inspectorBody.Controls)c.Visible=false;
+            if(!inspectorBody.Controls.Contains(view)){view.Dock=DockStyle.Fill;inspectorBody.Controls.Add(view);}
+            view.Visible=true;view.BringToFront();inspectorBody.ResumeLayout();
+            inspectorTitle.Text=PageLabel(name);
+        }
+        LayoutInspector();
+        Text="RAMCA";
+        if(name=="Home")UpdateHome();else UpdatePages();
+        if(name=="Chat"&&host is not null){UpdateChat();primaryChat.MarkRead();}
+        InvalidateSnapshot();
     }
     private void UpdatePages()
     {
         if(host is null)return;
         switch(page)
         {
-            case "Home":UpdateHome();break;
+            case "Home":break;
             case "Workspaces":UpdateWorkspaces();break;
             case "Team":UpdateTeam();break;
             case "Tasks":UpdateTasks();break;
@@ -436,7 +406,7 @@ internal sealed partial class MainWindow:Form
     }
     private void ToggleSplit(bool value)
     {
-        chatSplit.Panel2Collapsed=!value;
+        EnsureChat();chatSplit!.Panel2Collapsed=!value;
         if(value)secondaryChat.UpdateState(snapshot.Room,snapshot.Agents,snapshot.Events,snapshot.Acks);
     }
     private void SelectWorkspace(string path)
@@ -444,7 +414,7 @@ internal sealed partial class MainWindow:Form
         if(host is null||closing)return;
         try
         {
-            Host.Guard.SelectWorkspace(path);selectedRoomId=null;
+            Host.Guard.SelectWorkspace(path);selectedRoomId=null;historyPages=1;ResetActivityFilter();
             snapshot=Snapshot.Empty with{Workspace=path,Workspaces=Host.Config.TrustedWorkspaces.ToArray()};
             ApplySnapshot(snapshot);InvalidateSnapshot();SetStatus("Viewing "+WorkspaceName(path),Tone.Accent);
         }
@@ -563,7 +533,7 @@ internal sealed partial class MainWindow:Form
         if(publicSwitch.Text!=label||publicSwitch.Kind!=kind){publicSwitch.Text=label;publicSwitch.Kind=kind;publicSwitch.IconKey=enabled?"link":"lock";publicSwitch.Invalidate();}
         publicSwitch.BlockedReason=busy?"Updating public access…":null;
         publicSwitch.Tip=enabled?"Turn off public access now. All public keys are revoked. Private ChatGPT stays connected.":"Enable new public invitations. Old keys remain revoked.";
-        publicKeysButton.Tip=$"Manage {count} active public invitation key(s)";
+
     }
     private void OpenPublicKeys()
     {
@@ -630,7 +600,9 @@ internal sealed partial class MainWindow:Form
             new(Host.Registry.IsPaused?"Resume writes":"Pause writes","Safety",Host.Registry.IsPaused?"play":"pause","Ctrl+Shift+P",TogglePause),
             new("Revoke all public invitations…","Safety","close",null,RevokePublic),
             new("Refresh now","View","refresh","F5",InvalidateSnapshot),
-            new("Toggle sidebar","View","sidebar","Ctrl+B",ToggleSidebar),
+            new("Return to activity","View","activity","Ctrl+B",()=>Navigate("Home")),
+            new("Steer direct session…","Agents","send",null,()=>_=SteeringNote()),
+            new("Manage public keys…","Safety","key",null,OpenPublicKeys),
             new("Edit host autonomy…","Settings","shield",null,()=>_=EditAutonomy()),
             new("Listener and resources…","Settings","activity",null,()=>_=EditRestartSettings()),
             new("Run diagnostics","Settings","activity",null,ShowDiagnostics),
@@ -702,7 +674,7 @@ internal sealed partial class MainWindow:Form
         if(closeReady)return;
         e.Cancel=true;if(closing)return;
         if(!smoke&&host is not null&&!Dialogs.Confirm(this,"Close RAMCA?","Closing revokes public access and stops owned jobs, commands and processes. Saved edits, tasks and board history remain.","Close RAMCA",Tone.Warning))return;
-        closing=true;timer.Stop();SetReady(false);content.Enabled=false;lifetime.Cancel();
+        closing=true;timer.Stop();SetReady(false);workspaceSplit.Enabled=false;lifetime.Cancel();
         try
         {
             if(startTask is not null)await startTask;
@@ -727,8 +699,15 @@ internal sealed partial class MainWindow:Form
     internal bool ReadyForSmoke=>host is not null&&!loading&&serverPill.Text is "Online" or "Writes paused";
     internal WorkbenchHost SmokeHost=>Host;
     internal void SmokeNavigate(string name)=>Navigate(name);
-    internal async Task SmokeRefreshSnapshot()=>await RefreshSnapshot();
-    internal void SmokeSplit()=>ToggleSplit(true);
+    internal void SmokeResize(int width,int height){Size=new Size(width,height);PerformLayout();LayoutInspector();}
+    internal async Task SmokeRefreshSnapshot()
+    {
+        // A timer refresh can already be in flight. Wait for it, then read the
+        // latest fixture state rather than treating a coalesced request as done.
+        while(loading&&!closing)await Task.Delay(25,lifetime.Token);
+        await RefreshSnapshot();
+    }
+    internal void SmokeSplit(){Navigate("Chat");ToggleSplit(true);}
     internal async Task SmokeSend(string id,string message)=>await primaryChat.SmokeSend(id,message);
     internal string SmokeHistory=>primaryChat.SmokeHistory;
     internal void SmokeApprove(bool allow){RenderApproval();DecideApproval(allow);}

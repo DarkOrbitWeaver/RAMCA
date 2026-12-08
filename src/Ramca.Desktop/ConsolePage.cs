@@ -180,7 +180,7 @@ internal sealed partial class MainWindow
         consoleRun.BlockedReason = running ? "A command is already running. Stop it or wait for it to finish." : null;
         consoleStop.BlockedReason = running ? null : "No command is running.";
         consoleLog.BlockedReason = consoleLastExec is null ? "Run a command first." : null;
-        if (host is not null) UpdateNavBadges(snapshot);
+        if (host is not null) UpdateHome();
     }
 
     private void UpdateConsole()

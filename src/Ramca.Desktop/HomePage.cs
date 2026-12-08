@@ -3,409 +3,237 @@ using LocalIdeBridge.Protocols;
 
 namespace Ramca.Desktop;
 
-// Home is mission control. One calm page that answers: what is happening, who is
-// working on what, and what needs me. Every item is one click from its detail.
+// RAMCA is a bridge, not a chat client. One activity surface; details are on demand.
 internal sealed partial class MainWindow
 {
-    private TableLayoutPanel? homeRoot;
-    private KpiStrip? homeKpis;
     private FeedList? homeFeed;
-    private StackPanel? homeAgents;
-    private Panel? homeAttention;
-    private Label? homeSubtitle;
-    private Label? homeAgentsEmpty;
-    private TableLayoutPanel? homeMain, homeFeedRows;
-    private Control? homeAgentPanel, homeMessageBar;
-    private ComboBox? homeRecipient;
-    private TextBox? homeComposer;
-    private RamcaButton? homeSend;
-    private string feedFilter = "All";
-    private string attentionSignature = "";
-    private string recipientSignature = "";
-    private readonly Dictionary<string, RamcaButton> feedChips = new();
-    private readonly Dictionary<string, AgentCard> agentCards = new();
-    private readonly HashSet<string> expandedAgents = new();
-
-    private static readonly (string Key, string Icon, string Tip)[] FeedFilters =
-    [
-        ("All", "activity", "Everything, newest first"),
-        ("Messages", "chat", "Board messages, decisions, blockers and review requests"),
-        ("Edits", "file-edit", "Journaled file edits with +/− line counts"),
-        ("Commands", "terminal", "Shell commands, builds, tests, Git and jobs"),
-        ("Tasks", "board", "Task and candidate updates"),
-        ("Errors", "error", "Failures, blockers and blocked tasks"),
-    ];
+    private TextBox? activitySearch;
+    private ComboBox? activityFilter, activityPeriod;
+    private Label? activitySummary;
+    private RamcaButton? olderButton, latestButton, teamButton, terminalButton, steerButton, attentionButton;
+    private int historyPages=1;
+    private sealed record ReadBatch(FeedItem[] Receipts);
+    private FeedList? readBatchList;
+    private string? historyWorkspace;
+    private const int MaxHistoryPages=5;
 
     private Control CreateHome()
     {
-        var root = Theme.Rows(64, 0, 0, -1);
-        homeRoot = root;
+        var root=Theme.Rows(42,34,-1,36);
+        root.Padding=new Padding(12,8,12,6);
+        root.BackColor=Theme.Base;
 
-        var head = Theme.Cols(-1, Theme.Auto);
-        var titles = Theme.Flow(true);
-        titles.Controls.Add(Theme.Label("Overview", false, Theme.Heading));
-        homeSubtitle = Theme.Label("Starting RAMCA…", true, Theme.Small);
-        homeSubtitle.Margin = new Padding(1, 0, 8, 4);
-        titles.Controls.Add(homeSubtitle);
-        head.Controls.Add(titles, 0, 0);
+        var header=Theme.Cols(-1,Theme.Auto);
+        var title=Theme.Label("Activity",false,Theme.Title);
+        title.Margin=new Padding(1,8,0,0);
+        header.Controls.Add(title,0,0);
+        var actions=Theme.Flow();
+        attentionButton=Theme.Button("",OpenAttention,"warning",ButtonKind.Ghost,"Show current requests, blocked tasks and active jobs");
+        attentionButton.Visible=false;actions.Controls.Add(attentionButton);
+        teamButton=Theme.Button("Team",()=>ShowTeamMenu(teamButton!),"team",ButtonKind.Ghost,"Room, tasks, messages and permissions");
+        teamButton.Visible=false;actions.Controls.Add(teamButton);
+        var allChanges=Theme.IconButton("diff",()=>Navigate("Changes"),"Inspect all file edits and proposals");
+        actions.Controls.Add(allChanges);
+        actions.Controls.Add(Theme.IconButton("clock",()=>Navigate("Activity"),"Detailed history and sessions"));
+        header.Controls.Add(actions,1,0);root.Controls.Add(header,0,0);
 
-        var actions = Theme.Flow();
-        actions.Margin = new Padding(0, 14, 0, 0);
-        actions.Controls.Add(Theme.Button("New task", NewTask, "plus", ButtonKind.Secondary, "Create a task on the board (Ctrl+N)"));
-        actions.Controls.Add(Theme.Button("Console", () => { Navigate("Console"); consoleInput?.Focus(); }, "terminal", ButtonKind.Secondary, "Run a shell command in this workspace (Ctrl+`)"));
+        var controls=Theme.Cols(-1,112,90,36);
+        activitySearch=Theme.Input(false,"Filter activity…");activitySearch.Dock=DockStyle.Fill;activitySearch.Margin=new Padding(0,3,6,0);
+        activitySearch.TextChanged+=(_,_)=>UpdateHome();
+        activityFilter=Theme.Combo();activityFilter.Dock=DockStyle.Fill;activityFilter.Margin=new Padding(0,2,6,0);
+        activityFilter.Items.AddRange(new object[]{"Work","Everything","Reads","Edits","Commands","Jobs","Errors","Messages","Tasks","Git"});
+        activityFilter.SelectedIndex=0;activityFilter.SelectedIndexChanged+=(_,_)=>UpdateHome();
+        Theme.Tip(activityFilter,"Work groups consecutive source inspections and hides routine polling and internal calls. Everything includes recorded calls.");
+        activityPeriod=Theme.Combo();activityPeriod.Dock=DockStyle.Fill;activityPeriod.Margin=new Padding(0,2,4,0);
+        activityPeriod.Items.AddRange(new object[]{"Recent","Today","7 days"});
+        activityPeriod.SelectedIndex=0;activityPeriod.SelectedIndexChanged+=(_,_)=>UpdateHome();
+        controls.Controls.Add(activitySearch,0,0);controls.Controls.Add(activityFilter,1,0);controls.Controls.Add(activityPeriod,2,0);
+        controls.Controls.Add(Theme.IconButton("refresh",InvalidateSnapshot,"Refresh (F5)"),3,0);
+        root.Controls.Add(controls,0,1);
 
-        head.Controls.Add(actions, 1, 0);
-        root.Controls.Add(head, 0, 0);
+        homeFeed=new FeedList{EmptyText="No recorded work",EmptyHint="Connect an assistant to this workspace. Its edits, commands and results will appear here."};
+        homeFeed.Activated+=OpenFeedItem;
+        root.Controls.Add(homeFeed,0,2);
 
-        homeKpis = new KpiStrip();
-        homeKpis.Activated += tile =>
-        {
-            if (tile.Key == "errors")
-            {
-                Navigate("Activity");
-                activityTabs?.Select(ActErrors);
-            }
-            else if (tile.Page.Length > 0)
-            {
-                Navigate(tile.Page);
-            }
-        };
-        root.Controls.Add(homeKpis, 0, 1);
-
-        homeAttention = new BufferedPanel { Dock = DockStyle.Fill, BackColor = Theme.Base, Margin = Padding.Empty };
-        root.Controls.Add(homeAttention, 0, 2);
-
-        var main = Theme.Cols(-1, Theme.Dpi(310));
-        homeMain = main;
-        main.Margin = new Padding(0, 6, 0, 0);
-
-        var feedCard = new Card("Live activity", "Messages, edits, commands, tasks and errors in one place — newest first", "activity")
-        {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 12, 0)
-        };
-        var feedRows = Theme.Rows(42, -1, 0);
-        homeFeedRows = feedRows;
-        feedRows.BackColor = Theme.Panel;
-
-        var chips = Theme.Flow();
-        foreach (var (key, icon, tip) in FeedFilters)
-        {
-            var chip = Theme.Button(key, () => SetFeedFilter(key), icon, ButtonKind.Ghost, tip);
-            feedChips[key] = chip;
-            chips.Controls.Add(chip);
-        }
-
-        var chipHost = Theme.Surface();
-        chipHost.AutoScroll = true;
-        chips.Dock = DockStyle.Top;
-        chipHost.Controls.Add(chips);
-        feedRows.Controls.Add(chipHost, 0, 0);
-
-        homeFeed = new FeedList
-        {
-            EmptyText = "Nothing has happened yet",
-            EmptyHint = "Invite an agent or run a command. Every message, edit, command, task and error shows up here."
-        };
-        homeFeed.Activated += OpenFeedItem;
-        feedRows.Controls.Add(homeFeed, 0, 1);
-
-        var composer = Theme.Cols(Theme.Dpi(150), -1, Theme.Auto);
-        homeMessageBar = composer;
-        composer.Padding = new Padding(0, 10, 0, 0);
-        composer.BackColor = Theme.Panel;
-
-        homeRecipient = Theme.Combo();
-        homeRecipient.Dock = DockStyle.Fill;
-        homeRecipient.Margin = new Padding(0, 3, 8, 0);
-        Theme.Tip(homeRecipient, "Who receives the message: everyone in the room, or one agent privately.");
-        homeRecipient.Items.Add(new Recipient(null, "Everyone"));
-        homeRecipient.SelectedIndex = 0;
-
-        homeComposer = Theme.Input(false, "Message everyone in the room…   Enter to send");
-        homeComposer.Dock = DockStyle.Fill;
-        homeComposer.MaxLength = 4000;
-        homeComposer.Margin = new Padding(0, 4, 8, 0);
-
-        homeSend = Theme.Button("Send", () => _ = SendHomeMessage(), "send", ButtonKind.Primary, "Send (Enter)");
-        homeComposer.KeyDown += (_, e) =>
-        {
-            if (e.KeyCode != Keys.Enter) return;
-            e.SuppressKeyPress = true;
-            _ = SendHomeMessage();
-        };
-        homeComposer.TextChanged += (_, _) => UpdateHomeSend();
-        homeRecipient.SelectedIndexChanged += (_, _) =>
-        {
-            if (homeComposer is null) return;
-            var recipient = homeRecipient.SelectedItem as Recipient;
-            homeComposer.PlaceholderText = recipient?.Id is null
-                ? "Message everyone in the room…   Enter to send"
-                : "Private message to " + AgentName(recipient.Id) + "…   Enter to send";
-        };
-
-        composer.Controls.Add(homeRecipient, 0, 0);
-        composer.Controls.Add(homeComposer, 1, 0);
-        composer.Controls.Add(homeSend, 2, 0);
-        feedRows.Controls.Add(composer, 0, 2);
-        feedCard.Body.Controls.Add(feedRows);
-        main.Controls.Add(feedCard, 0, 0);
-
-        var agentsCard = new Card("Agents", "Live presence and current work — click a card to expand", "team")
-        {
-            Dock = DockStyle.Fill,
-            Margin = Padding.Empty
-        };
-        agentsCard.Actions.Controls.Add(Theme.IconButton("team", () => Navigate("Team"), "Manage agents and permissions"));
-        homeAgentPanel = agentsCard;
-
-        homeAgents = new StackPanel();
-        homeAgentsEmpty = Theme.Label(
-            "No agents yet.\n\nCopy a team invitation and paste it into an AI chat. The first agent to join becomes Director and can plan work for the others.",
-            true,
-            Theme.Small);
-        homeAgentsEmpty.AutoSize = false;
-        homeAgentsEmpty.Height = Theme.Dpi(120);
-        homeAgentsEmpty.Margin = new Padding(2, 6, 2, 0);
-        homeAgents.Controls.Add(homeAgentsEmpty);
-        agentsCard.Body.Controls.Add(homeAgents);
-        main.Controls.Add(agentsCard, 1, 0);
-        root.Controls.Add(main, 0, 3);
-
-        SetFeedFilter("All");
+        var footer=Theme.Cols(-1,Theme.Auto);
+        activitySummary=Theme.Label("",true,Theme.Small);activitySummary.AutoEllipsis=true;activitySummary.Dock=DockStyle.Fill;
+        activitySummary.TextAlign=ContentAlignment.MiddleLeft;
+        footer.Controls.Add(activitySummary,0,0);
+        var bottomActions=Theme.Flow();
+        olderButton=Theme.Button("Older",LoadMoreHistory,"clock",ButtonKind.Ghost,"Load another bounded page of stored calls, jobs, edits and messages");
+        terminalButton=Theme.Button("Terminal",()=>{Navigate("Console");consoleInput?.Focus();},"terminal",ButtonKind.Ghost,"Open supervised PowerShell (Ctrl+`)");
+        steerButton=Theme.Button("Steer",()=>ShowSteeringMenu(steerButton!),"send",ButtonKind.Ghost,"Save an instruction or send a board message; not a live chat");
+        latestButton=Theme.Button("Latest",()=>{homeFeed?.JumpLatest();if(latestButton is not null)latestButton.Visible=false;},"chevron-up",ButtonKind.Ghost,"Jump to the newest recorded activity");latestButton.Visible=false;
+        bottomActions.Controls.Add(latestButton);bottomActions.Controls.Add(olderButton);bottomActions.Controls.Add(terminalButton);bottomActions.Controls.Add(steerButton);
+        footer.Controls.Add(bottomActions,1,0);root.Controls.Add(footer,0,3);
         return root;
     }
 
-    private static bool FeedMatch(string filter, FeedItem item)
+    private void ResetActivityFilter()
     {
-        switch (filter)
-        {
-            case "Messages": return item.Kind == FeedKind.Message;
-            case "Edits": return item.Kind == FeedKind.Edit;
-            case "Commands": return item.Kind is FeedKind.Command or FeedKind.Job or FeedKind.Git;
-            case "Tasks": return item.Kind is FeedKind.Task or FeedKind.Candidate;
-            case "Errors": return item.Tone == Tone.Danger;
-            default: return true;
-        }
+        if(activitySearch is not null)activitySearch.Text="";
+        if(activityFilter is not null)activityFilter.SelectedIndex=0;
+        if(activityPeriod is not null)activityPeriod.SelectedIndex=0;
+        homeFeed?.SetItems([]);
     }
-
-    private void SetFeedFilter(string key)
+    private void LoadMoreHistory()
     {
-        feedFilter = key;
-        foreach (var (chipKey, chip) in feedChips)
-        {
-            chip.Selected = chipKey == key;
-            chip.Invalidate();
-        }
-        if (host is not null) UpdateHome();
+        if(historyPages>=MaxHistoryPages)return;
+        historyPages++;InvalidateSnapshot();
+        SetStatus("Loading older recorded activity…");
     }
-
-    private static void SetChipBadge(RamcaButton chip, string? text, Tone tone)
-    {
-        if (chip.Badge == text && chip.BadgeTone == tone) return;
-        chip.Badge = text;
-        chip.BadgeTone = tone;
-        chip.AutoSize = false;
-        chip.Size = chip.GetPreferredSize(Size.Empty);
-        chip.Invalidate();
-    }
-
     private void UpdateHome()
     {
-        if (homeFeed is null || homeKpis is null || homeSubtitle is null) return;
-        var state = snapshot;
-
-        if (state.Workspace is null)
+        if(homeFeed is null || activitySummary is null || host is null)return;
+        var s=snapshot;
+        if(!Same(historyWorkspace,s.Workspace))
         {
-            homeSubtitle.Text = "No workspace selected — add or choose a trusted project to begin.";
+            historyWorkspace=s.Workspace;homeFeed.SetItems([]);
         }
-        else
+        var kind=activityFilter?.SelectedItem?.ToString()??"Work";
+        var query=activitySearch?.Text.Trim()??"";
+        var period=activityPeriod?.SelectedItem?.ToString();
+        var all=BuildFeed(s,kind!="Work");
+        var start=period=="Today"?DateTimeOffset.Now.Date:period=="7 days"?DateTimeOffset.Now.AddDays(-7).Date:DateTime.MinValue;
+        bool Match(FeedItem item)
         {
-            homeSubtitle.Text = $"{WorkspaceName(state.Workspace)}   ·   {state.Room?.Name ?? "No room"}";
+            if(item.At.LocalDateTime<start)return false;
+            if(query.Length>0 && !$"{item.Actor} {item.Title} {item.Detail} {item.Badge}".Contains(query,StringComparison.OrdinalIgnoreCase))return false;
+            return kind switch
+            {
+                "Reads"=>item.Source is ToolCallRecord c && IsInspection(c),
+                "Edits"=>item.Kind==FeedKind.Edit,
+                "Commands"=>item.Source is ToolCallRecord c && c.Category is "execution" or "build" or "test" or "git",
+                "Jobs"=>item.Source is JobRecord,
+                "Errors"=>item.Tone==Tone.Danger,
+                "Messages"=>item.Kind==FeedKind.Message,
+                "Tasks"=>item.Kind is FeedKind.Task or FeedKind.Candidate,
+                "Git"=>item.Kind==FeedKind.Git || item.Source is ToolCallRecord c && c.Category=="git",
+                _=>true
+            };
         }
-
-        var activeAgents = state.Agents.Count(agent => Fmt.Presence(agent.LastSeenAt).Tone == Tone.Success);
-        var openTasks = state.Tasks.Count(task => task.Status == "open");
-        var progressTasks = state.Tasks.Count(task => task.Status == "in_progress");
-        var blockedTasks = state.Tasks.Count(task => task.Status == "blocked");
-        var since = DateTimeOffset.UtcNow.AddHours(-24);
-        var edits = state.Edits.Where(edit => edit.CreatedAtUtc >= since && !edit.Reverted).ToArray();
-        var runningJobs = state.Jobs.Count(job => job.Status is "running" or "queued");
-        var errors = RecentErrors(state);
-        var review = state.Candidates.Count(candidate => candidate.State == "submitted");
-
-        string agentsHint;
-        if (state.Agents.Length == 0) agentsHint = "Invite one to start";
-        else if (activeAgents > 0) agentsHint = "active now";
-        else agentsHint = "none active right now";
-
-        string tasksHint;
-        if (blockedTasks > 0) tasksHint = $"{blockedTasks} blocked · {progressTasks} in progress";
-        else tasksHint = $"{progressTasks} in progress · {openTasks} open";
-
-        var jobsHint = runningJobs > 0 ? "jobs in progress" : "nothing running";
-        var errorsHint = errors > 0 ? "needs a look" : "all clear";
-        var reviewHint = review > 0 ? "candidates waiting for you" : "nothing waiting";
-
-        var agentsTone = activeAgents > 0 ? Tone.Success : Tone.Neutral;
-        var tasksTone = blockedTasks > 0 ? Tone.Danger : Tone.Accent;
-        var jobsTone = runningJobs > 0 ? Tone.Accent : Tone.Neutral;
-        var errorsTone = errors > 0 ? Tone.Danger : Tone.Success;
-        var reviewTone = review > 0 ? Tone.Warning : Tone.Neutral;
-
-        bool hasTeam = state.Agents.Length > 0;
-        if (homeMain is not null) homeMain.ColumnStyles[1].Width = hasTeam ? Theme.Dpi(310) : 0;
-        if (homeAgentPanel is not null) homeAgentPanel.Visible = hasTeam;
-        if (homeFeedRows is not null) homeFeedRows.RowStyles[2].Height = hasTeam ? Theme.Dpi(50) : 0;
-        if (homeMessageBar is not null) homeMessageBar.Visible = hasTeam;
-        if (homeRoot is not null) homeRoot.RowStyles[1].Height = hasTeam || runningJobs > 0 || errors > 0 || review > 0 || openTasks > 0 || progressTasks > 0 ? Theme.Dpi(108) : 0;
-        homeKpis.SetTiles(
-        [
-            new("agents", "team", "Agents", $"{activeAgents}/{state.Agents.Length}", agentsHint, agentsTone, "Team", "Registered agents. Active = seen in the last 3 minutes."),
-            new("tasks", "board", "Tasks", (openTasks + progressTasks + blockedTasks).ToString(), tasksHint, tasksTone, "Tasks", "Open, in-progress and blocked tasks in this room"),
-            new("changes", "diff", "Changes · 24h", edits.Length.ToString(), "Recorded file edits", Tone.Info, "Changes", "Journaled edits in the last 24 hours"),
-            new("jobs", "play", "Running", runningJobs.ToString(), jobsHint, jobsTone, "Activity", "Queued and running jobs"),
-            new("errors", "error", "Errors · 24h", errors.ToString(), errorsHint, errorsTone, "Activity", "Failed tool calls and jobs in the last 24 hours"),
-            new("review", "branch", "To review", review.ToString(), reviewHint, reviewTone, "Candidates", "Candidates submitted for review and integration"),
-        ]);
-
-        UpdateAttention(state);
-
-        var allItems = BuildFeed(state, false);
-        var errorCount = allItems.Count(item => item.Tone == Tone.Danger);
-        if (feedChips.TryGetValue("Errors", out var errorChip))
+        var visible=all.Where(Match).OrderByDescending(i=>i.Source is JobRecord j && j.Status is "running" or "queued")
+            .ThenByDescending(i=>i.At).ToList();
+        if(kind=="Work" && query.Length==0)visible=CollapseInspectionRuns(visible);
+        homeFeed.SetItems(visible);
+        if(latestButton is not null)latestButton.Visible=!homeFeed.AtLatest;
+        homeFeed.EmptyText=kind=="Work"&&query.Length==0?"No recorded work":"No matching activity";
+        var active=s.Jobs.Count(j=>j.Status is "running" or "queued");
+        var review=s.Candidates.Count(c=>c.State=="submitted");
+        var blocked=s.Tasks.Count(t=>t.Status=="blocked");
+        activitySummary.Text=visible.Count==0?"":$"{visible.Count} entries"+(active>0?$" · {active} active":"");
+        if(olderButton is not null)
         {
-            SetChipBadge(errorChip, errorCount > 0 ? errorCount.ToString() : null, Tone.Danger);
+            olderButton.Visible=s.Workspace is not null;
+            olderButton.BlockedReason=historyPages>=MaxHistoryPages?"Showing the bounded history window (up to 500 per source).":null;
         }
-
-        homeFeed.SetItems(allItems.Where(item => FeedMatch(feedFilter, item)).Take(250).ToList());
-        homeFeed.EmptyText = feedFilter == "All" ? "Nothing has happened yet" : "Nothing in " + feedFilter.ToLowerInvariant() + " yet";
-
-        UpdateAgentCards(state, allItems);
-        UpdateHomeRecipients(state);
-        UpdateHomeSend();
+        if(teamButton is not null)teamButton.Visible=s.Agents.Length>0 || s.Tasks.Length>0 || review>0;
+        if(attentionButton is not null)
+        {
+            var count=review+blocked+active;
+            attentionButton.Text=count>0?$"{count} active":"";
+            attentionButton.Visible=count>0;
+        }
     }
 
-    private List<(string Key, string Icon, Tone Tone, string Text, string Action, Action Run)> AttentionItems(Snapshot state)
+    private void OpenAttention()
     {
-        var items = new List<(string, string, Tone, string, string, Action)>();
-        if (state.Workspace is null)
-        {
-            items.Add(("ws", "folder", Tone.Accent, "No workspace selected. Add or choose a trusted project folder to begin.", "Open Workspaces", () => Navigate("Workspaces")));
-            return items;
-        }
-
-        if (Host.Registry.IsPaused)
-        {
-            items.Add(("paused", "pause", Tone.Warning, "Writes are paused. Agents cannot change files or run mutating commands until you resume.", "Resume writes", TogglePause));
-        }
-
-        var submitted = state.Candidates.Where(candidate => candidate.State == "submitted").ToArray();
-        if (submitted.Length > 0)
-        {
-            var titleSuffix = submitted.Length == 1 ? ": " + submitted[0].Title : "";
-            items.Add(("cand" + submitted.Length, "branch", Tone.Warning, $"{Fmt.Plural(submitted.Length, "candidate")} awaiting your review" + titleSuffix, "Review",
-                () => { Navigate("Candidates"); candidateList?.SelectWhere(candidate => candidate.State == "submitted"); }));
-        }
-
-        foreach (var task in state.Tasks.Where(task => task.Status == "blocked").Take(2))
-        {
-            var taskId = task.Id;
-            var ownerSuffix = task.OwnerId is { } ownerId ? "  (" + AgentName(ownerId) + ")" : "";
-            items.Add(("blocked:" + task.Id + task.Revision, "warning", Tone.Danger, "Task blocked: " + task.Title + ownerSuffix, "Open task",
-                () => { Navigate("Tasks"); SelectTask(taskId); }));
-        }
-
-        var hourAgo = DateTimeOffset.UtcNow.AddHours(-1);
-        var failed = state.Jobs
-            .Where(job => Fmt.JobStatus(job.Status).Tone == Tone.Danger && (job.CompletedAtUtc ?? job.CreatedAtUtc) >= hourAgo)
-            .ToArray();
-        if (failed.Length > 0)
-        {
-            var firstJobId = failed[0].Id;
-            items.Add(("jobs" + failed.Length, "error", Tone.Danger, $"{Fmt.Plural(failed.Length, "job")} failed in the last hour (latest: {failed[0].ToolName})", "Inspect",
-                () => { Navigate("Activity"); activityTabs?.Select(ActJobs); jobList?.SelectWhere(job => job.Id == firstJobId); }));
-        }
-
-        if (state.Agents.Length == 0)
-        {
-            items.Add(("invite", "invite", Tone.Accent, "No named agents yet. Connect an assistant directly, or start a team.", "Connect", OpenConnections));
-        }
-
-        return items;
+        var candidate=snapshot.Candidates.FirstOrDefault(c=>c.State=="submitted");
+        if(candidate is not null){Navigate("Candidates");candidateList?.SelectWhere(c=>c.Id==candidate.Id);return;}
+        var task=snapshot.Tasks.FirstOrDefault(t=>t.Status=="blocked");
+        if(task is not null){Navigate("Tasks");SelectTask(task.Id);return;}
+        var job=snapshot.Jobs.FirstOrDefault(j=>j.Status is "running" or "queued");
+        if(job is not null){Navigate("Activity");activityTabs?.Select(ActJobs);jobList?.SelectWhere(j=>j.Id==job.Id);}
     }
-
-    private void UpdateAttention(Snapshot state)
+    private void ShowMenu(Control anchor, params MenuEntry[] entries)
     {
-        if (homeAttention is null || homeRoot is null) return;
-        var items = AttentionItems(state).Take(4).ToList();
-        var signature = string.Join("|", items.Select(item => item.Key + item.Text));
-        if (signature == attentionSignature) return;
-        attentionSignature = signature;
-
-        foreach (Control control in homeAttention.Controls.Cast<Control>().ToArray())
-        {
-            control.Dispose();
-        }
-        homeAttention.Controls.Clear();
-
-        var rowHeight = Theme.Dpi(42);
-        const int gap = 6;
-        for (var i = items.Count - 1; i >= 0; i--)
-        {
-            var item = items[i];
-            homeAttention.Controls.Add(AttentionRow(item.Icon, item.Tone, item.Text, item.Action, item.Run, rowHeight));
-            homeAttention.Controls.Add(new Panel { Dock = DockStyle.Top, Height = gap, BackColor = Theme.Base });
-        }
-
-        homeRoot.RowStyles[2].Height = items.Count == 0 ? 0 : items.Count * (rowHeight + gap) + 4;
+        if(host is null||closing)return;
+        var menu=Theme.Menu(entries);
+        menu.Closed+=(_,_)=>menu.Dispose();
+        menu.Show(anchor,new Point(0,anchor.Height+1));
     }
-
-    private static Control AttentionRow(string icon, Tone tone, string text, string action, Action run, int height)
+    private void ShowWorkspaceMenu(Control anchor)
     {
-        var background = Theme.ToneSurface(tone, Theme.Base);
-        var row = new BufferedPanel { Dock = DockStyle.Top, Height = height, BackColor = background, Padding = new Padding(14, 5, 6, 5) };
-        row.Paint += (_, e) =>
-        {
-            using var brush = new SolidBrush(Theme.ToneText(tone));
-            e.Graphics.FillRectangle(brush, 0, 0, 3, row.Height);
-        };
-
-        var layout = Theme.Cols(Theme.Auto, -1, Theme.Auto);
-        layout.BackColor = background;
-
-        var glyph = new IconView(icon, tone, 20) { Soft = false, Margin = new Padding(0, 6, 10, 0) };
-        var label = Theme.Label(text, false, Theme.Body);
-        label.AutoSize = false;
-        label.Dock = DockStyle.Fill;
-        label.TextAlign = ContentAlignment.MiddleLeft;
-        label.AutoEllipsis = true;
-        label.Margin = Padding.Empty;
-
-        var button = Theme.Button(action, run, "", ButtonKind.Secondary, action);
-        layout.Controls.Add(glyph, 0, 0);
-        layout.Controls.Add(label, 1, 0);
-        layout.Controls.Add(button, 2, 0);
-        row.Controls.Add(layout);
-        return row;
+        ShowMenu(anchor,
+            new("Settings","settings",()=>Navigate("Settings"),"Ctrl+,"),
+            new("Find action…","search",OpenPalette,"Ctrl+K"),
+            new("Manage projects…","folder",()=>Navigate("Workspaces")),
+            new("Manage public invitations…","key",OpenPublicKeys),
+            new("Copy MCP endpoint","copy",CopyEndpoint),
+            MenuEntry.Separator,
+            new("Collaboration…","team",()=>ShowTeamMenu(anchor)),
+            new("Diagnostics…","activity",ShowDiagnostics),
+            new("Keyboard shortcuts","help",ShowShortcuts,"F1"));
     }
-
-    private static string CallIcon(ToolCallRecord call)
+    private void ShowTeamMenu(Control anchor)
     {
-        if (call.ToolName == "run_command") return "terminal";
-        switch (call.Category)
+        var entries=new List<MenuEntry>{
+            new("Agents and permissions","team",()=>Navigate("Team")),
+            new("Tasks","board",()=>Navigate("Tasks")),
+            new("Messages","chat",()=>Navigate("Chat")),
+            new("Review proposals","branch",()=>Navigate("Candidates")),
+            new("Pinned decisions…","pin",ShowPins),
+            MenuEntry.Separator,
+            new("New room…","plus",CreateRoom)};
+        foreach(var room in snapshot.Rooms)
         {
-            case "build" or "test": return "play";
-            case "git": return "branch";
-            case "execution": return "terminal";
-            case "editing": return "file-edit";
-            case "code_intel": return "search";
-            case "board": return "chat";
-            default: return "activity";
+            var id=room.Id;entries.Add(new MenuEntry((snapshot.Room?.Id==id?"✓ ":"")+"Room: "+room.Name,"",()=>{
+                selectedRoomId=id;historyPages=1;ResetActivityFilter();InvalidateSnapshot();SetStatus("Viewing room "+room.Name);
+            }));
         }
+        ShowMenu(anchor,entries.ToArray());
+    }
+    private void ShowSteeringMenu(Control anchor)
+    {
+        if(snapshot.Agents.Length==0){_=SteeringNote();return;}
+        var entries=new List<MenuEntry>{
+            new("Direct session instruction…","send",()=>_=SteeringNote(),Tip:"Saved note; the agent must read it."),
+            new("Message everyone…","chat",()=>_=PromptBoardInstruction(null))};
+        foreach(var agent in snapshot.Agents){var id=agent.Id;entries.Add(new MenuEntry("Message "+agent.Name+"…","chat",()=>_=PromptBoardInstruction(id)));}
+        ShowMenu(anchor,entries.ToArray());
+    }
+    private async Task PromptBoardInstruction(string? target)
+    {
+        if(snapshot.Room is not {} room)return;
+        var message=Dialogs.Ask(this,"Steer agent","Instruction for "+(target is null?"everyone":AgentName(target))+" (available on next board read)","",4000,true);
+        if(!string.IsNullOrWhiteSpace(message))await PostMessage(room,message,target);
     }
 
-    /// <summary>Unified timeline. Home hides routine read calls; Activity › All shows everything.</summary>
+    private static bool IsInspection(ToolCallRecord call) => call.Success &&
+        (call.ToolName is "read_file" or "read_range" or "read_context" or "preview_edit" or "project_context" or "project_discover" or "repo_tree" or "filename_search" or "text_search" or "symbol_search" or "dependency_inspect");
+    // Collapse only adjacent recorded inspection receipts with the same session
+    // and workspace. This does not infer task membership or chat identity.
+    private static List<FeedItem> CollapseInspectionRuns(List<FeedItem> items)
+    {
+        var result=new List<FeedItem>(items.Count);
+        for(int i=0;i<items.Count;)
+        {
+            var first=items[i];
+            if(first.Source is not ToolCallRecord c || !IsInspection(c)){result.Add(first);i++;continue;}
+            int end=i+1;
+            while(end<items.Count && items[end].Source is ToolCallRecord next && IsInspection(next) &&
+                next.SessionId==c.SessionId && Same(next.Workspace,c.Workspace) &&
+                (items[end-1].At-items[end].At).TotalSeconds<=15)end++;
+            if(end-i==1){result.Add(first);i=end;continue;}
+            var receipts=items.GetRange(i,end-i).ToArray();
+            result.Add(new FeedItem("reads:"+first.Key,first.At,FeedKind.Command,first.ActorId,first.Actor,"search",Tone.Muted,
+                $"Inspected source · {receipts.Length} calls","Consecutive recorded inspection calls",Source:new ReadBatch(receipts)));
+            i=end;
+        }
+        return result;
+    }
+    private Control CreateReadBatch()
+    {
+        readBatchList=new FeedList{EmptyText="No inspection receipts"};
+        readBatchList.Activated+=OpenFeedItem;
+        return readBatchList;
+    }
+
+    private static string CallIcon(ToolCallRecord call) => call.Category switch
+    {
+        "build" or "test" => "play", "git" => "branch", "execution" => "terminal",
+        "editing" => "file-edit", "code_intel" => "search", "board" => "chat", _ => "activity"
+    };
     private List<FeedItem> BuildFeed(Snapshot state, bool everything)
     {
         var items = new List<FeedItem>(512);
@@ -436,11 +264,14 @@ internal sealed partial class MainWindow
                 edit.Reverted ? "Reverted" : null, Tone.Muted, !edit.Reverted && verifiedEditCounts.TryGetValue(edit.EditId,out var counts) ? counts.Added : -1, !edit.Reverted && verifiedEditCounts.TryGetValue(edit.EditId,out counts) ? counts.Removed : -1, edit));
         }
 
+        var jobLogs=state.Jobs.Where(j=>j.LogExecId is not null).Select(j=>j.LogExecId!).ToHashSet();
         foreach (var call in state.Calls)
         {
             var isCommand = call.Category is "execution" or "build" or "test" or "git";
-            if (call.Success && !everything && !isCommand) continue;
-            if (call.Success && call.Category == "editing") continue;
+            if (!everything && recentExecutionIds.TryGetValue(call.Id,out var logId) && jobLogs.Contains(logId)) continue;
+            bool inspection=IsInspection(call);
+            if (call.Success && !everything && !isCommand && !inspection) continue;
+            if (call.Success && call.Category == "editing" && !inspection) continue;
 
             if (call.Success)
             {
@@ -490,7 +321,7 @@ internal sealed partial class MainWindow
             items.Add(new("git:" + checkpoint.Id, checkpoint.CreatedAtUtc, FeedKind.Git, null, "", "commit", Tone.Info, "Checkpoint · " + checkpoint.Label, checkpoint.Branch + " @ " + Fmt.Short(checkpoint.CommitSha), Source: checkpoint));
         }
 
-        return items.OrderByDescending(item => item.At).Take(everything ? 400 : 300).ToList();
+        return items.OrderByDescending(item => item.At).ToList();
     }
 
     /// <summary>Deep link: opens the page that owns the item and selects it.</summary>
@@ -498,6 +329,10 @@ internal sealed partial class MainWindow
     {
         switch (item.Source)
         {
+            case ReadBatch group:
+                Navigate("ReadBatch");
+                readBatchList?.SetItems(group.Receipts.ToList());
+                break;
             case BoardEvent boardEvent:
             {
                 Navigate("Chat");
@@ -520,7 +355,8 @@ internal sealed partial class MainWindow
                     chip.Invalidate();
                 }
                 UpdateEdits();
-                editList?.SelectWhere(record => record.EditId == edit.EditId);
+                if(editList?.SelectWhere(record => record.EditId == edit.EditId)==true && editInspectorSplit is not null)
+                    editInspectorSplit.Panel1Collapsed=true;
                 break;
             case BoardTask task:
                 Navigate("Tasks");
@@ -528,24 +364,47 @@ internal sealed partial class MainWindow
                 break;
             case AgentCandidate candidate:
                 Navigate("Candidates");
-                candidateList?.SelectWhere(record => record.Id == candidate.Id);
+                if(candidateList?.SelectWhere(record => record.Id == candidate.Id)==true && candidateInspectorSplit is not null)
+                    candidateInspectorSplit.Panel1Collapsed=true;
                 break;
             case JobRecord job:
                 Navigate("Activity");
                 activityTabs?.Select(ActJobs);
-                jobList?.SelectWhere(record => record.Id == job.Id);
+                if(jobList?.SelectWhere(record => record.Id == job.Id)==true && activityInspectorSplit is not null)
+                    activityInspectorSplit.Panel1Collapsed=true;
                 break;
             case ToolCallRecord call:
                 Navigate("Activity");
                 activityTabs?.Select(call.Success ? ActCalls : ActErrors);
-                (call.Success ? callList : errorList)?.SelectWhere(record => record.Id == call.Id);
+                if((call.Success ? callList : errorList)?.SelectWhere(record => record.Id == call.Id)==true && activityInspectorSplit is not null)
+                    activityInspectorSplit.Panel1Collapsed=true;
                 break;
             case GitCheckpointRecord checkpoint:
                 Navigate("Activity");
                 activityTabs?.Select(ActGit);
-                checkpointList?.SelectWhere(record => record.Id == checkpoint.Id);
+                if(checkpointList?.SelectWhere(record => record.Id == checkpoint.Id)==true && activityInspectorSplit is not null)
+                    activityInspectorSplit.Panel1Collapsed=true;
                 break;
         }
+    }
+
+    internal async Task SmokeTimeline(string editId)
+    {
+        Navigate("Home");await SmokeRefreshSnapshot();
+        if(!workspaceSplit.Panel2Collapsed || homeFeed is null)
+            throw new InvalidOperationException("Default workspace is not timeline-only.");
+        var item=BuildFeed(snapshot,false).Single(i=>i.Source is EditJournalRecord e && e.EditId==editId);
+        OpenFeedItem(item);
+        if(page!="Changes" || editInspectorSplit?.Panel1Collapsed!=true || editList?.Current?.EditId!=editId)
+            throw new InvalidOperationException("Timeline edit did not open its exact inspection directly.");
+        if(editPreviewTask is not null)await editPreviewTask;
+        Navigate("Home");
+        var inspections=CollapseInspectionRuns(BuildFeed(snapshot,false));
+        var group=inspections.FirstOrDefault(i=>i.Source is ReadBatch);
+        if(group is null)throw new InvalidOperationException("Consecutive inspection receipts were not grouped.");
+        OpenFeedItem(group);
+        if(page!="ReadBatch"||readBatchList?.Items.Count<2)throw new InvalidOperationException("Inspection group did not expand into original receipts.");
+        Navigate("Home");
     }
 
     private void MessageAgent(BoardAgent agent)
@@ -554,99 +413,4 @@ internal sealed partial class MainWindow
         primaryChat.SelectAgent(agent.Id);
     }
 
-    private void UpdateAgentCards(Snapshot state, List<FeedItem> feed)
-    {
-        if (homeAgents is null || homeAgentsEmpty is null) return;
-
-        var agentIds = state.Agents.Select(agent => agent.Id).ToHashSet();
-        foreach (var gone in agentCards.Keys.Where(key => !agentIds.Contains(key)).ToArray())
-        {
-            agentCards[gone].Dispose();
-            agentCards.Remove(gone);
-        }
-
-        var ordered = state.Agents.OrderByDescending(agent => agent.Role == "coordinator").ThenByDescending(agent => agent.LastSeenAt).ToArray();
-        var since = DateTimeOffset.UtcNow.AddHours(-24);
-
-        foreach (var agent in ordered)
-        {
-            var edits = state.Edits.Where(edit => edit.SessionId == agent.Id && !edit.Reverted).ToArray();
-            var task = state.Tasks.Where(t => t.OwnerId == agent.Id && t.Status == "in_progress").Select(t => t.Title).FirstOrDefault()
-                ?? state.Tasks.Where(t => t.OwnerId == agent.Id && t.Status != "done").Select(t => t.Title).FirstOrDefault();
-            var summary = new AgentSummary(agent, task, edits.Length,
-                state.Jobs.Count(job => job.SessionId == agent.Id && job.Status is "running" or "queued"),
-                state.Calls.Count(call => call.SessionId == agent.Id && !call.Success && call.CreatedAtUtc >= since),
-                feed.Where(feedItem => feedItem.ActorId == agent.Id).Take(4).ToArray());
-
-            if (agentCards.TryGetValue(agent.Id, out var card))
-            {
-                card.Update(summary);
-                continue;
-            }
-
-            card = new AgentCard(summary, expandedAgents.Contains(agent.Id) || state.Agents.Length <= 2, MessageAgent, item => _ = EditAgentPolicy(item), item => _ = ResumeAgent(item));
-            card.Toggled += toggledCard =>
-            {
-                if (toggledCard.Expanded) expandedAgents.Add(toggledCard.Data.Agent.Id);
-                else expandedAgents.Remove(toggledCard.Data.Agent.Id);
-                homeAgents.Fit();
-            };
-            agentCards[agent.Id] = card;
-            homeAgents.Controls.Add(card);
-        }
-
-        homeAgentsEmpty.Visible = ordered.Length == 0;
-        homeAgents.Controls.SetChildIndex(homeAgentsEmpty, 0);
-        for (var i = 0; i < ordered.Length; i++)
-        {
-            homeAgents.Controls.SetChildIndex(agentCards[ordered[i].Id], i + 1);
-        }
-        homeAgents.Fit();
-    }
-
-    private void UpdateHomeRecipients(Snapshot state)
-    {
-        if (homeRecipient is null) return;
-        var signature = string.Join("|", state.Agents.Select(agent => agent.Id + agent.Name));
-        if (signature == recipientSignature) return;
-        recipientSignature = signature;
-
-        var current = (homeRecipient.SelectedItem as Recipient)?.Id;
-        homeRecipient.Items.Clear();
-        homeRecipient.Items.Add(new Recipient(null, "Everyone"));
-        foreach (var agent in state.Agents)
-        {
-            homeRecipient.Items.Add(new Recipient(agent.Id, agent.Name + "  (private)"));
-        }
-
-        var index = 0;
-        for (var i = 0; i < homeRecipient.Items.Count; i++)
-        {
-            if ((homeRecipient.Items[i] as Recipient)?.Id == current) index = i;
-        }
-        homeRecipient.SelectedIndex = index;
-    }
-
-    private void UpdateHomeSend()
-    {
-        if (homeSend is null || homeComposer is null) return;
-        if (snapshot.Room is null) homeSend.BlockedReason = "Create or select a room first.";
-        else if (string.IsNullOrWhiteSpace(homeComposer.Text)) homeSend.BlockedReason = "Type a message first.";
-        else homeSend.BlockedReason = null;
-    }
-
-    private async Task SendHomeMessage()
-    {
-        if (homeComposer is null || homeRecipient is null) return;
-        var text = homeComposer.Text.Trim();
-        if (text.Length == 0) return;
-        if (snapshot.Room is not { } room)
-        {
-            SetStatus("Create or select a room first.", Tone.Warning);
-            return;
-        }
-
-        var target = (homeRecipient.SelectedItem as Recipient)?.Id;
-        if (await PostMessage(room, text, target)) homeComposer.Clear();
-    }
 }

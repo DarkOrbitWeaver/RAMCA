@@ -85,6 +85,7 @@ internal static class DesktopSmoke
                 Require(File.ReadAllText(Path.Combine(ws,"sample.txt")).StartsWith("Changed"),"Agent edit");
                 await form.SmokeRefreshSnapshot();
                 form.SmokeSplit();
+                await form.SmokeRefreshSnapshot();
                 await form.SmokeSend(id,"Sent through actual desktop composer");
                 await form.SmokeRefreshSnapshot();
                 Require(form.SmokeHistory.Contains("Private reply")&&form.SmokeHistory.Contains("Sent through actual desktop composer"),"Private chat pane uses real messages");
@@ -97,6 +98,20 @@ internal static class DesktopSmoke
                 form.SmokeApprove(true);
                 Require((await secondRequest).Success,"UI approval resolves exact request");
                 passed.Add("Desktop composer, private history and approve/decline handlers verified.");
+                // Exercise the new activity-first entry points against actual receipts.
+                await Call(client,"read_file",new{path="sample.txt"});
+                await Call(client,"read_file",new{path="sample.txt"});
+                await form.SmokeTimeline(edit["editId"]!.GetValue<string>());
+                passed.Add("Timeline opens an exact edit directly and expands grouped inspection receipts.");
+                form.SmokeResize(650,480);
+                await Task.Delay(100);
+                using(var narrow=new Bitmap(form.ClientSize.Width,form.ClientSize.Height))
+                {
+                    form.DrawToBitmap(narrow,new Rectangle(Point.Empty,narrow.Size));
+                    narrow.Save(Path.Combine(root,"Home-narrow.png"),System.Drawing.Imaging.ImageFormat.Png);
+                }
+                passed.Add("Rendered compact timeline at 650 x 480.");
+                form.SmokeResize(940,720);
                 string[] pages = ["Home", "Workspaces", "Chat", "Team", "Tasks", "Changes", "Candidates", "Console", "Activity", "Settings"];
                 foreach (var page in pages)
                 {

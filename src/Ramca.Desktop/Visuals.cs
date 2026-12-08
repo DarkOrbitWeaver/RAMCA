@@ -578,11 +578,11 @@ internal sealed class RamcaButton : Button
 {
     internal string IconKey = "";
     internal ButtonKind Kind = ButtonKind.Secondary;
-    internal bool Selected, IconOnly, Dropdown, NavStyle;
+    internal bool Selected, IconOnly, Dropdown, NavStyle = false;
     internal string? Badge;
     internal Tone BadgeTone = Tone.Accent;
-    internal string? AvatarId;
-    internal Tone? Dot;
+    internal string? AvatarId = null;
+    internal Tone? Dot = null;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Primary
