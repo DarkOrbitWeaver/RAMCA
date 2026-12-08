@@ -532,14 +532,14 @@ internal sealed partial class MainWindow
     internal async Task SmokeAutomaticActivityOutput(string executionId)
     {
         Navigate("Activity");
-        await RefreshSnapshot();
+        await SmokeRefreshSnapshot();
         activityTabs!.Select(ActCalls);
         if(!callList!.SelectWhere(c=>LogIdFor(c)==executionId))
             throw new InvalidOperationException("Execution not present in Activity.");
         if(activityPreviewTask is not null)await activityPreviewTask;
         if(selectedLog!=executionId||!activityDetails!.Text.Contains("Output log"))
             throw new InvalidOperationException("Selecting a call did not load its output.");
-        await RefreshSnapshot();
+        await SmokeRefreshSnapshot();
         if(LogIdFor(ActivitySelection())!=executionId||selectedLog!=executionId)
             throw new InvalidOperationException("Refresh lost the activity selection or log.");
     }

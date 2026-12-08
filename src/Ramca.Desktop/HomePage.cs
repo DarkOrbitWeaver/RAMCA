@@ -8,7 +8,12 @@ internal sealed partial class MainWindow
 {
     private FeedList? homeFeed;
     private TextBox? activitySearch;
-    private ComboBox? activityFilter, activityPeriod;
+    private string activityKind="Work", activityRange="This launch";
+    private readonly DateTimeOffset activityStarted=DateTimeOffset.UtcNow;
+    private TableLayoutPanel? activityRoot;
+    private RamcaButton? filterButton,toolsButtonRef;
+    private bool searchOpen;
+    private readonly Dictionary<Control,ContextMenuStrip> transientMenus=new();
     private Label? activitySummary;
     private RamcaButton? olderButton, latestButton, teamButton, terminalButton, steerButton, attentionButton;
     private int historyPages=1;
@@ -19,12 +24,13 @@ internal sealed partial class MainWindow
 
     private Control CreateHome()
     {
-        var root=Theme.Rows(42,34,-1,36);
-        root.Padding=new Padding(12,8,12,6);
+        var root=Theme.Rows(44,0,-1,40);
+        activityRoot=root;
+        root.Padding=new Padding(12,6,12,4);
         root.BackColor=Theme.Base;
 
         var header=Theme.Cols(-1,Theme.Auto);
-        var title=Theme.Label("Activity",false,Theme.Title);
+        var title=Theme.Label("Activity",false,Theme.Heading);
         title.Margin=new Padding(1,8,0,0);
         header.Controls.Add(title,0,0);
         var actions=Theme.Flow();
@@ -32,24 +38,19 @@ internal sealed partial class MainWindow
         attentionButton.Visible=false;actions.Controls.Add(attentionButton);
         teamButton=Theme.Button("Team",()=>ShowTeamMenu(teamButton!),"team",ButtonKind.Ghost,"Room, tasks, messages and permissions");
         teamButton.Visible=false;actions.Controls.Add(teamButton);
-        var allChanges=Theme.IconButton("diff",()=>Navigate("Changes"),"Inspect all file edits and proposals");
-        actions.Controls.Add(allChanges);
-        actions.Controls.Add(Theme.IconButton("clock",()=>Navigate("Activity"),"Detailed history and sessions"));
+        actions.Controls.Add(Theme.IconButton("search",ToggleActivitySearch,"Search activity"));
+        filterButton=Theme.Button("This launch",()=>ShowActivityFilters(filterButton!),"filter",ButtonKind.Ghost,"Choose what and which period to display");
+        filterButton.Dropdown=true;actions.Controls.Add(filterButton);
+        var toolsButton=Theme.Button("Inspect",()=>ShowInspectionMenu(toolsButtonRef!),"diff",ButtonKind.Ghost,"File journal, logs, sessions and Git");
+        toolsButtonRef=toolsButton;toolsButton.Dropdown=true;actions.Controls.Add(toolsButton);
         header.Controls.Add(actions,1,0);root.Controls.Add(header,0,0);
 
-        var controls=Theme.Cols(-1,112,90,36);
-        activitySearch=Theme.Input(false,"Filter activity…");activitySearch.Dock=DockStyle.Fill;activitySearch.Margin=new Padding(0,3,6,0);
+        var controls=Theme.Cols(-1,36);
+        activitySearch=Theme.Input(false,"Search recorded activity…");activitySearch.Dock=DockStyle.Fill;activitySearch.Margin=new Padding(0,3,6,0);
         activitySearch.TextChanged+=(_,_)=>UpdateHome();
-        activityFilter=Theme.Combo();activityFilter.Dock=DockStyle.Fill;activityFilter.Margin=new Padding(0,2,6,0);
-        activityFilter.Items.AddRange(new object[]{"Work","Everything","Reads","Edits","Commands","Jobs","Errors","Messages","Tasks","Git"});
-        activityFilter.SelectedIndex=0;activityFilter.SelectedIndexChanged+=(_,_)=>UpdateHome();
-        Theme.Tip(activityFilter,"Work groups consecutive source inspections and hides routine polling and internal calls. Everything includes recorded calls.");
-        activityPeriod=Theme.Combo();activityPeriod.Dock=DockStyle.Fill;activityPeriod.Margin=new Padding(0,2,4,0);
-        activityPeriod.Items.AddRange(new object[]{"Recent","Today","7 days"});
-        activityPeriod.SelectedIndex=0;activityPeriod.SelectedIndexChanged+=(_,_)=>UpdateHome();
-        controls.Controls.Add(activitySearch,0,0);controls.Controls.Add(activityFilter,1,0);controls.Controls.Add(activityPeriod,2,0);
-        controls.Controls.Add(Theme.IconButton("refresh",InvalidateSnapshot,"Refresh (F5)"),3,0);
-        root.Controls.Add(controls,0,1);
+        controls.Controls.Add(activitySearch,0,0);
+        controls.Controls.Add(Theme.IconButton("close",ToggleActivitySearch,"Close search"),1,0);
+        root.Controls.Add(controls,0,1);controls.Visible=false;
 
         homeFeed=new FeedList{EmptyText="No recorded work",EmptyHint="Connect an assistant to this workspace. Its edits, commands and results will appear here."};
         homeFeed.Activated+=OpenFeedItem;
@@ -72,13 +73,14 @@ internal sealed partial class MainWindow
     private void ResetActivityFilter()
     {
         if(activitySearch is not null)activitySearch.Text="";
-        if(activityFilter is not null)activityFilter.SelectedIndex=0;
-        if(activityPeriod is not null)activityPeriod.SelectedIndex=0;
+        activityKind="Work";activityRange="This launch";
+        UpdateFilterLabel();
         homeFeed?.SetItems([]);
     }
     private void LoadMoreHistory()
     {
         if(historyPages>=MaxHistoryPages)return;
+        if(activityRange=="This launch"){activityRange="All history";UpdateFilterLabel();}
         historyPages++;InvalidateSnapshot();
         SetStatus("Loading older recorded activity…");
     }
@@ -90,14 +92,15 @@ internal sealed partial class MainWindow
         {
             historyWorkspace=s.Workspace;homeFeed.SetItems([]);
         }
-        var kind=activityFilter?.SelectedItem?.ToString()??"Work";
+        var kind=activityKind;
         var query=activitySearch?.Text.Trim()??"";
-        var period=activityPeriod?.SelectedItem?.ToString();
+        var period=activityRange;
         var all=BuildFeed(s,kind!="Work");
-        var start=period=="Today"?DateTimeOffset.Now.Date:period=="7 days"?DateTimeOffset.Now.AddDays(-7).Date:DateTime.MinValue;
+        var start=period=="This launch"?activityStarted.LocalDateTime:period=="Today"?DateTime.Today:period=="7 days"?DateTime.Today.AddDays(-6):DateTime.MinValue;
         bool Match(FeedItem item)
         {
-            if(item.At.LocalDateTime<start)return false;
+            bool pending=item.Source is JobRecord j && j.Status is "running" or "queued" || item.Source is AgentCandidate candidate && candidate.State=="submitted" || item.Source is BoardTask task && task.Status=="blocked";
+            if(!pending && item.At.LocalDateTime<start)return false;
             if(query.Length>0 && !$"{item.Actor} {item.Title} {item.Detail} {item.Badge}".Contains(query,StringComparison.OrdinalIgnoreCase))return false;
             return kind switch
             {
@@ -117,7 +120,8 @@ internal sealed partial class MainWindow
         if(kind=="Work" && query.Length==0)visible=CollapseInspectionRuns(visible);
         homeFeed.SetItems(visible);
         if(latestButton is not null)latestButton.Visible=!homeFeed.AtLatest;
-        homeFeed.EmptyText=kind=="Work"&&query.Length==0?"No recorded work":"No matching activity";
+        homeFeed.EmptyText=kind=="Work"&&query.Length==0?"No work recorded for this period":"No matching activity";
+        homeFeed.EmptyHint=period=="This launch"?"Connect an agent, or choose an earlier period to inspect saved history.":"Change the filter or load older activity.";
         var active=s.Jobs.Count(j=>j.Status is "running" or "queued");
         var review=s.Candidates.Count(c=>c.State=="submitted");
         var blocked=s.Tasks.Count(t=>t.Status=="blocked");
@@ -136,6 +140,34 @@ internal sealed partial class MainWindow
         }
     }
 
+    private void ToggleActivitySearch()
+    {
+        if(activityRoot is null||activitySearch is null)return;
+        searchOpen=!searchOpen;
+        activityRoot.RowStyles[1].Height=searchOpen?Theme.Dpi(34):0;
+        var row=activityRoot.GetControlFromPosition(0,1);if(row is not null)row.Visible=searchOpen;
+        if(searchOpen)activitySearch.Focus();else activitySearch.Clear();
+    }
+    private void UpdateFilterLabel()
+    {
+        if(filterButton is not null)filterButton.Text=activityKind=="Work"?activityRange:activityKind+" · "+activityRange;
+    }
+    private void ShowActivityFilters(Control anchor)
+    {
+        var entries=new List<MenuEntry>();
+        foreach(var kind in new[]{"Work","Everything","Reads","Edits","Commands","Jobs","Errors","Messages","Tasks","Git"})
+            entries.Add(new((activityKind==kind?"✓ ":"")+kind,"",()=>{activityKind=kind;UpdateFilterLabel();UpdateHome();}));
+        entries.Add(MenuEntry.Separator);
+        foreach(var range in new[]{"This launch","Today","7 days","All history"})
+            entries.Add(new((activityRange==range?"✓ ":"")+range,"",()=>{activityRange=range;UpdateFilterLabel();UpdateHome();}));
+        ShowMenu(anchor,entries.ToArray());
+    }
+    private void ShowInspectionMenu(Control anchor)=>ShowMenu(anchor,
+        new("File changes","diff",()=>Navigate("Changes")),
+        new("Proposals","branch",()=>Navigate("Candidates")),
+        new("Detailed history","clock",()=>Navigate("Activity")),
+        new("Refresh","refresh",InvalidateSnapshot,"F5"));
+
     private void OpenAttention()
     {
         var candidate=snapshot.Candidates.FirstOrDefault(c=>c.State=="submitted");
@@ -148,9 +180,28 @@ internal sealed partial class MainWindow
     private void ShowMenu(Control anchor, params MenuEntry[] entries)
     {
         if(host is null||closing)return;
+        // Keep at most one menu per anchor. WinForms can still access a menu
+        // after Closed and while dispatching Click (including nested modal loops).
+        // Replace only on the next invocation, not during its own close event.
+        if(transientMenus.Remove(anchor,out var previous))previous.Dispose();
+        else anchor.Disposed+=(_,_)=>{if(transientMenus.Remove(anchor,out var owned))owned.Dispose();};
         var menu=Theme.Menu(entries);
-        menu.Closed+=(_,_)=>menu.Dispose();
+        transientMenus[anchor]=menu;
         menu.Show(anchor,new Point(0,anchor.Height+1));
+    }
+    internal void SmokeTransientMenu()
+    {
+        var anchor=filterButton!;
+        int invoked=0;
+        ShowMenu(anchor,new MenuEntry("Fixture action","",()=>invoked++));
+        var first=transientMenus[anchor];
+        first.Close();
+        first.Items[0].PerformClick();
+        if(first.IsDisposed||invoked!=1)throw new InvalidOperationException("Menu closed before click dispatch completed.");
+        ShowMenu(anchor,new MenuEntry("Fixture action","",()=>invoked++));
+        var second=transientMenus[anchor];
+        if(!first.IsDisposed||second.IsDisposed)throw new InvalidOperationException("Menu ownership incorrect.");
+        second.Close();
     }
     private void ShowWorkspaceMenu(Control anchor)
     {
@@ -161,7 +212,7 @@ internal sealed partial class MainWindow
             new("Manage public invitations…","key",OpenPublicKeys),
             new("Copy MCP endpoint","copy",CopyEndpoint),
             MenuEntry.Separator,
-            new("Collaboration…","team",()=>ShowTeamMenu(anchor)),
+            new("Collaboration…","team",()=>BeginInvoke(new Action(()=>ShowTeamMenu(anchor)))),
             new("Diagnostics…","activity",ShowDiagnostics),
             new("Keyboard shortcuts","help",ShowShortcuts,"F1"));
     }
@@ -217,7 +268,7 @@ internal sealed partial class MainWindow
             if(end-i==1){result.Add(first);i=end;continue;}
             var receipts=items.GetRange(i,end-i).ToArray();
             result.Add(new FeedItem("reads:"+first.Key,first.At,FeedKind.Command,first.ActorId,first.Actor,"search",Tone.Muted,
-                $"Inspected source · {receipts.Length} calls","Consecutive recorded inspection calls",Source:new ReadBatch(receipts)));
+                $"Inspected source · {receipts.Length} calls","Expand to inspect original receipts",Source:new ReadBatch(receipts)));
             i=end;
         }
         return result;
@@ -229,6 +280,19 @@ internal sealed partial class MainWindow
         return readBatchList;
     }
 
+    private static string CallTitle(ToolCallRecord call)
+    {
+        string label=call.ToolName switch
+        {
+            "run_command"=>"Command", "dotnet_build"=>"Build", "dotnet_test"=>"Tests",
+            "read_file" or "read_range" or "read_context"=>"Read source",
+            "project_context"=>"Project context", "project_discover"=>"Project discovery",
+            "repo_tree"=>"Repository structure", "text_search" or "filename_search" or "symbol_search"=>"Search source",
+            "git_status"=>"Git status", "git_diff"=>"Git diff", "git_commit"=>"Commit", "git_push"=>"Push",
+            _=>Fmt.Humanize(call.ToolName)
+        };
+        return call.Success?(IsInspection(call)?label:label+" completed"):label+" failed";
+    }
     private static string CallIcon(ToolCallRecord call) => call.Category switch
     {
         "build" or "test" => "play", "git" => "branch", "execution" => "terminal",
@@ -276,12 +340,12 @@ internal sealed partial class MainWindow
             if (call.Success)
             {
                 items.Add(new("call:" + call.Id, call.CreatedAtUtc, FeedKind.Command, call.SessionId, AgentName(call.SessionId), CallIcon(call), isCommand ? Tone.Accent : Tone.Muted,
-                    (isCommand ? "ran " : "used ") + call.ToolName, Fmt.OneLine(call.Summary), Fmt.Duration(call.DurationMs), Tone.Muted, Source: call));
+                    CallTitle(call), Fmt.OneLine(call.Summary), Fmt.Duration(call.DurationMs), Tone.Muted, Source: call));
                 continue;
             }
 
             items.Add(new("call:" + call.Id, call.CreatedAtUtc, FeedKind.Error, call.SessionId, AgentName(call.SessionId), "error", Tone.Danger,
-                call.ToolName + " failed", Fmt.OneLine((call.ErrorCode ?? "error") + " · " + call.Summary), "Error", Tone.Danger, Source: call));
+                CallTitle(call), Fmt.OneLine(call.Summary), "Error", Tone.Danger, Source: call));
         }
 
         foreach (var job in state.Jobs)
@@ -296,7 +360,7 @@ internal sealed partial class MainWindow
 
             var detail = job.ErrorMessage ?? (job.Status is "running" or "queued" ? "In progress" : "Finished");
             items.Add(new("job:" + job.Id + ":" + job.Status, at, tone == Tone.Danger ? FeedKind.Error : FeedKind.Job, job.SessionId, AgentName(job.SessionId),
-                icon, tone, "job " + job.ToolName, Fmt.OneLine(detail), label, tone, Source: job));
+                icon, tone, (job.ToolName=="run_command"?"Command":Fmt.Humanize(job.ToolName))+" · "+label, Fmt.OneLine(detail), label, tone, Source: job));
         }
 
         foreach (var task in state.Tasks)

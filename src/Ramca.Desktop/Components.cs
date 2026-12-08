@@ -663,8 +663,8 @@ internal sealed class FeedList : ListBox
         int textX = x;
         // The receipt is primary; the actual actor is secondary, never a fabricated AI identity.
 
-        Color titleColor = item.Tone == Tone.Danger ? Theme.ErrorText : Theme.Text;
-        TextRenderer.DrawText(g, item.Title, Theme.Body, new Rectangle(textX, top, Math.Max(1, titleRight - textX), lineHeight), titleColor, TextFlags);
+        Color titleColor = item.Tone == Tone.Danger ? Theme.ErrorText : item.Tone == Tone.Success ? Theme.SuccessText : Theme.Text;
+        TextRenderer.DrawText(g, item.Title, item.Kind is FeedKind.Edit or FeedKind.Error or FeedKind.Job ? Theme.Bold : Theme.Body, new Rectangle(textX, top, Math.Max(1, titleRight - textX), lineHeight), titleColor, TextFlags);
 
         int detailY = top + lineHeight + Theme.Dpi(1);
         int detailRight = right;
@@ -688,7 +688,7 @@ internal sealed class FeedList : ListBox
             detailRight -= badgeSize.Width + Theme.Dpi(8);
         }
 
-        string detail = (item.Actor.Length > 0 ? item.Actor + " · " : "") + item.Detail;
+        string detail = (item.Actor.Length > 0 && item.Actor != "Direct / local" ? item.Actor + " · " : "") + item.Detail;
         TextRenderer.DrawText(g, detail, Theme.Small, new Rectangle(x, detailY, Math.Max(1, detailRight - x - Theme.Dpi(4)), lineHeight), Theme.Muted, TextFlags);
 
         if (isHovered || selected)

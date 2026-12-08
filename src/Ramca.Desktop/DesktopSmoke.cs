@@ -103,8 +103,12 @@ internal static class DesktopSmoke
                 await Call(client,"read_file",new{path="sample.txt"});
                 await form.SmokeTimeline(edit["editId"]!.GetValue<string>());
                 passed.Add("Timeline opens an exact edit directly and expands grouped inspection receipts.");
+                form.SmokeTransientMenu();
+                form.SmokeStatusBounds();
+                passed.Add("Context menu lifetime and status bar bounds verified.");
                 form.SmokeResize(650,480);
                 await Task.Delay(100);
+                form.SmokeStatusBounds();
                 using(var narrow=new Bitmap(form.ClientSize.Width,form.ClientSize.Height))
                 {
                     form.DrawToBitmap(narrow,new Rectangle(Point.Empty,narrow.Size));

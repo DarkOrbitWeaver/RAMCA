@@ -81,7 +81,7 @@ internal sealed partial class MainWindow:Form
         AutoScaleMode=AutoScaleMode.Dpi;MinimumSize=new Size(650,440);Size=new Size(940,720);
         StartPosition=FormStartPosition.CenterScreen;KeyPreview=true;
         Theme.BlockedNotice=reason=>SetStatus(reason,Tone.Warning);
-        shell=Theme.Rows(48,0,-1,26);Controls.Add(shell);Controls.Add(toast);
+        shell=Theme.Rows(48,0,-1,36);Controls.Add(shell);Controls.Add(toast);
 
         // A single workspace toolbar; administration is an explicit overflow.
         var header=Theme.Surface(Theme.Bar);header.Padding=new Padding(8,6,8,4);
@@ -119,7 +119,7 @@ internal sealed partial class MainWindow:Form
 
         // Timeline stays mounted; contextual inspection opens beside it at wide sizes
         // and occupies the work area on narrow windows. No permanent navigation rail.
-        workspaceSplit.Panel1MinSize=180;workspaceSplit.Panel2MinSize=260;
+        workspaceSplit.Margin=Padding.Empty;workspaceSplit.Panel1MinSize=180;workspaceSplit.Panel2MinSize=260;
         workspaceSplit.Panel2Collapsed=true;
         var home=CreateHome();pages["Home"]=home;home.Dock=DockStyle.Fill;
         workspaceSplit.Panel1.Controls.Add(home);
@@ -135,13 +135,13 @@ internal sealed partial class MainWindow:Form
         shell.Controls.Add(workspaceSplit,0,2);
 
         // Status bar: transient message with tone icon; persistent listener and counters.
-        var bottom=Theme.Surface(Theme.Bar);bottom.Padding=new Padding(10,2,10,0);
+        var bottom=Theme.Surface(Theme.Bar);bottom.Margin=Padding.Empty;bottom.Padding=new Padding(10,0,10,0);
         var bar=Theme.Cols(Theme.Auto,-1,Theme.Auto);
-        statusIcon.Margin=new Padding(0,5,6,0);bar.Controls.Add(statusIcon,0,0);
-        status.AutoSize=false;status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleLeft;status.AutoEllipsis=true;bar.Controls.Add(status,1,0);
+        statusIcon.Margin=new Padding(0,0,6,0);statusIcon.Anchor=AnchorStyles.None;bar.Controls.Add(statusIcon,0,0);
+        status.AutoSize=false;status.Margin=Padding.Empty;status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleLeft;status.AutoEllipsis=true;bar.Controls.Add(status,1,0);
         endpointLabel.Cursor=Cursors.Hand;endpointLabel.Click+=(_,_)=>CopyEndpoint();
         Theme.Tip(endpointLabel,"Local listener. Click to copy the MCP endpoint.");
-        bar.Controls.Add(statusRight,2,0);
+        statusRight.Margin=new Padding(6,0,0,0);statusRight.Anchor=AnchorStyles.Right;bar.Controls.Add(statusRight,2,0);
         bottom.Controls.Add(bar);shell.Controls.Add(bottom,0,3);
 
         workspacePicker.DisplayMember="Name";
@@ -699,7 +699,7 @@ internal sealed partial class MainWindow:Form
     internal bool ReadyForSmoke=>host is not null&&!loading&&serverPill.Text is "Online" or "Writes paused";
     internal WorkbenchHost SmokeHost=>Host;
     internal void SmokeNavigate(string name)=>Navigate(name);
-    internal void SmokeResize(int width,int height){Size=new Size(width,height);PerformLayout();LayoutInspector();}
+    internal void SmokeResize(int width,int height){Size=new Size(width,height);PerformLayout();LayoutInspector();shell.PerformLayout();}
     internal async Task SmokeRefreshSnapshot()
     {
         // A timer refresh can already be in flight. Wait for it, then read the
@@ -711,4 +711,10 @@ internal sealed partial class MainWindow:Form
     internal async Task SmokeSend(string id,string message)=>await primaryChat.SmokeSend(id,message);
     internal string SmokeHistory=>primaryChat.SmokeHistory;
     internal void SmokeApprove(bool allow){RenderApproval();DecideApproval(allow);}
+    internal void SmokeStatusBounds()
+    {
+        var bounds=RectangleToClient(status.RectangleToScreen(status.ClientRectangle));
+        if(!ClientRectangle.Contains(bounds)||bounds.Height<TextRenderer.MeasureText(status.Text,status.Font).Height)
+            throw new InvalidOperationException($"Status text clipped: {bounds}, client {ClientRectangle}.");
+    }
 }
