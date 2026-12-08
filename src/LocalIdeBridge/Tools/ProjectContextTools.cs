@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LocalIdeBridge.Core;
+using LocalIdeBridge.Protocols;
+using LocalIdeBridge.Storage;
 
 namespace LocalIdeBridge.Tools;
 
@@ -11,7 +13,7 @@ namespace LocalIdeBridge.Tools;
 /// </summary>
 public static class ProjectContextTools
 {
-    public static IEnumerable<ToolDefinition> Create(WorkspaceGuard guard, ToolRegistry registry)
+    public static IEnumerable<ToolDefinition> Create(WorkspaceGuard guard, ToolRegistry registry, StateDatabase db)
     {
         yield return new ToolDefinition(
             Name: "project_context",
@@ -26,7 +28,9 @@ public static class ProjectContextTools
                 new("ifVersion", "string", "Previous contextVersion; returns only a marker if unchanged."),
                 new("includeHandoff", "boolean", "Read the canonical Docs/TODO.md if present; otherwise .ramca/handoff.md (bounded project data).", Default: false),
                 new("handoffPath", "string", "Optional explicit workspace-relative task ledger; requires includeHandoff."),
-                new("includeSupervisorNote", "boolean", "Include the shared supervisor note explicitly.", Default: false)
+                new("includeSupervisorNote", "boolean", "Include the shared supervisor note explicitly.", Default: false),
+                new("resumeOnly", "boolean", "Skip project discovery/tree; return the task ledger and bounded recovery evidence.", Default: false),
+                new("includeRecovery", "boolean", "Include recent workspace edit, execution, error and checkpoint receipts.", Default: false)
             ],
             Handler: async (args, ctx, ct) =>
             {
@@ -36,12 +40,15 @@ public static class ProjectContextTools
                 var workspace = guard.RequireActiveWorkspace();
                 var pinned = new ToolExecutionContext(ctx.SessionId, ctx.JobId, WorkspaceRoot: workspace);
                 // Independent read-only results can be safely gathered in parallel.
+                var resumeOnly = args.OptionalBool("resumeOnly", false);
                 var statusTask = registry.InvokeAsync("workspace_status", new JsonObject(), pinned, ct);
-                var projectsTask = registry.InvokeAsync("project_discover", new JsonObject(), pinned, ct);
-                var treeTask = registry.InvokeAsync("repo_tree", new JsonObject
-                {
-                    ["maxDepth"] = maxDepth, ["maxEntries"] = maxTree
-                }, pinned, ct);
+                var projectsTask = resumeOnly ? Task.FromResult(ToolResult.Ok("Skipped discovery.", new JsonObject())) :
+                    registry.InvokeAsync("project_discover", new JsonObject(), pinned, ct);
+                var treeTask = resumeOnly ? Task.FromResult(ToolResult.Ok("Skipped tree.", new JsonObject())) :
+                    registry.InvokeAsync("repo_tree", new JsonObject
+                    {
+                        ["maxDepth"] = maxDepth, ["maxEntries"] = maxTree
+                    }, pinned, ct);
                 await Task.WhenAll(statusTask, projectsTask, treeTask).ConfigureAwait(false);
                 var errors = new JsonArray();
 
@@ -83,17 +90,28 @@ public static class ProjectContextTools
                         (projectInfo?["engineEntryCount"]?.GetValue<int>() ?? 0) > 24,
                     ["errors"] = errors
                 };
+                if (resumeOnly)
+                {
+                    foreach (var field in new[] { "solutions", "projects", "manifests", "projectKinds", "recipes", "engineEntries", "engineEntryCount", "tree", "treeTruncated", "metadataTruncated" })
+                        payload.Remove(field);
+                    payload["resumeOnly"] = true;
+                }
                 if (args.OptionalBool("includeSupervisorNote", false))
                     payload["supervisorNote"] = status?["supervisorSteeringNote"]?.DeepClone();
-                if ((payload["projectKinds"] as JsonArray)?.Any(k => k?.ToString() == "Unity") == true)
+                bool VisibleFile(string relative)
+                {
+                    try { return File.Exists(guard.ResolvePath(relative)); }
+                    catch (WorkspaceViolationException) { return false; }
+                }
+                if (VisibleFile("ProjectSettings/ProjectVersion.txt"))
                     payload["disposableDirectories"] = new JsonArray("Temp/", "Library/", "obj/");
                 // The handoff is explicitly requested project data, not an instruction to execute.
-                if (args.OptionalBool("includeHandoff", false))
+                if (resumeOnly || args.OptionalBool("includeHandoff", false))
                 {
                     var ledger = args.OptionalString("handoffPath");
                     if (string.IsNullOrWhiteSpace(ledger))
-                        ledger = File.Exists(guard.ResolvePath("Docs/TODO.md", forWrite: false))
-                            ? "Docs/TODO.md" : ".ramca/handoff.md";
+                        ledger = VisibleFile("Docs/TODO.md") ? "Docs/TODO.md" :
+                            VisibleFile("docs/TODO.md") ? "docs/TODO.md" : ".ramca/handoff.md";
                     var notebook = await registry.InvokeAsync("read_context", new JsonObject
                     {
                         ["items"] = new JsonArray(new JsonObject { ["path"] = ledger }),
@@ -101,6 +119,8 @@ public static class ProjectContextTools
                     }, pinned, ct).ConfigureAwait(false);
                     payload["handoff"] = Data(notebook, "handoff");
                 }
+                if (resumeOnly || args.OptionalBool("includeRecovery", false))
+                    payload["recovery"] = BuildRecovery(db, workspace);
                 // Leave space for the version token and envelope metadata.
                 const int maxPayloadBytes = 23800;
                 var serialized = JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions);
@@ -113,6 +133,16 @@ public static class ProjectContextTools
                             while (list.Count > 0 &&
                                 JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions).Length > maxPayloadBytes)
                                 list.RemoveAt(list.Count - 1);
+                    if (payload["recovery"] is JsonObject recovery)
+                    {
+                        foreach (var field in new[] { "engineeringCalls", "errors", "checkpoints", "edits", "jobs", "activeJobs", "uncertainOperations" })
+                            if (recovery[field] is JsonArray evidence)
+                                while (evidence.Count > 0 && JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions).Length > maxPayloadBytes)
+                                {
+                                    recovery["truncated"] = true;
+                                    evidence.RemoveAt(evidence.Count - 1);
+                                }
+                    }
                     if (JsonSerializer.SerializeToUtf8Bytes(payload, AppConfig.JsonOptions).Length > maxPayloadBytes)
                         return ToolResult.Fail("context_budget_exceeded", "Project context cannot fit a 24 KiB response budget.");
                 }
@@ -122,11 +152,45 @@ public static class ProjectContextTools
                 payload["contextVersion"] = version;
                 payload["unchanged"] = false;
                 return ToolResult.Ok(
-                    $"Project context: {(status?["gitBranch"]?.ToString() ?? "unknown")} · " +
+                    (resumeOnly ? "Project resume: " : "Project context: ") +
+                    $"{(status?["gitBranch"]?.ToString() ?? "unknown")} · " +
                     $"{payload["dirtyFileCount"]?.ToString() ?? "unknown"} changed · " +
-                    $"{(payload["projects"] as JsonArray)?.Count ?? 0} projects" +
+                    (resumeOnly ? "bounded recovery evidence" : $"{(payload["projects"] as JsonArray)?.Count ?? 0} projects") +
                     (errors.Count > 0 ? $" ({errors.Count} partial errors)." : "."),
                     payload);
             });
+    }
+
+    private static JsonNode BuildRecovery(StateDatabase db, string workspace)
+    {
+        // A scoped invitation must not expose other agents' private receipts.
+        var access = UniversalAgentAccess.Current;
+        if (access is not null && access.AgentId is null)
+            return new JsonObject { ["available"] = false, ["reason"] = "Use a named agent or the owner connection for recovery evidence." };
+        var sid = access is null ? null : access.AgentId;
+        string[] roots = [workspace];
+        static string Short(string value) => value.Length <= 220 ? value : value[..220] + "…";
+        var edits = db.ListRecentEdits(sid, 9, roots);
+        var errors = db.ListToolCalls(sid, 5, errorsOnly: true, workspaces: roots);
+        var commands = db.ListToolCalls(sid, 7, workspaces: roots, engineeringOnly: true);
+        var jobs = db.ListJobs(sid, limit: 9, includeResult: false, workspaces: roots);
+        var checkpoints = db.ListWorkspaceGitCheckpoints(workspace, 7, sid);
+        var uncertain = db.ListUncertainOperations(workspace, sid, 7);
+        var activeJobs = db.ListJobs(sid, status: "running", limit: 7, includeResult: false, workspaces: roots)
+            .Concat(db.ListJobs(sid, status: "queued", limit: 7, includeResult: false, workspaces: roots)).ToArray();
+        return JsonSerializer.SerializeToNode(new
+        {
+            scope = sid is null ? "workspace" : "own-session",
+            evidenceOnly = true,
+            note = "Recent recorded outcomes, not a task list or proof that current files still match. Reconcile with the project ledger; do not replay interrupted writes.",
+            edits = edits.Take(8).Select(e => new { e.EditId, path = Short(e.RelativePath), e.Operation, e.AfterSha256, e.Reverted, e.CreatedAtUtc }),
+            jobs = jobs.Take(8).Select(j => new { jobId = j.Id, tool = j.ToolName, j.Status, j.CompletedAtUtc, j.LogExecId }),
+            activeJobs = activeJobs.Take(6).Select(j => new { jobId = j.Id, tool = j.ToolName, j.Status }),
+            engineeringCalls = commands.Take(6).Select(c => new { callId = c.Id, c.ToolName, c.Success, summary = Short(c.Summary), c.CreatedAtUtc }),
+            errors = errors.Take(4).Select(e => new { callId = e.Id, e.ToolName, e.ErrorCode, summary = Short(e.Summary), e.CreatedAtUtc }),
+            checkpoints = checkpoints.Take(6).Select(c => new { c.CommitSha, label = Short(c.Label), c.CreatedAtUtc }),
+            uncertainOperations = uncertain.Take(6).Select(o => new { o.OperationId, o.ToolName, o.Status, o.UpdatedAtUtc }),
+            truncated = edits.Count > 8 || jobs.Count > 8 || errors.Count > 4 || commands.Count > 6 || checkpoints.Count > 6 || uncertain.Count > 6 || activeJobs.Length > 6
+        }, AppConfig.JsonOptions)!;
     }
 }

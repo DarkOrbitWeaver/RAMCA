@@ -364,7 +364,8 @@ public static class WorkspaceTools
         string workspaceRoot,
         WorkspaceGuard guard,
         bool includeIgnored,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<string, bool>? fileFilter = null)
     {
         var stack = new Stack<string>();
         stack.Push(workspaceRoot);
@@ -389,7 +390,7 @@ public static class WorkspaceTools
             foreach (var f in files)
             {
                 ct.ThrowIfCancellationRequested();
-                if (guard.IsSafeEntryInsideWorkspace(workspaceRoot, f))
+                if ((fileFilter is null || fileFilter(f)) && guard.IsSafeEntryInsideWorkspace(workspaceRoot, f))
                     yield return f;
             }
 

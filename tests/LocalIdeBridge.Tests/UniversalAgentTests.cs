@@ -233,4 +233,38 @@ public sealed class UniversalAgentTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("api/v1/tools")).StatusCode);
         await sandbox.Host.Universal.StopSharingAsync();
     }
+
+    [Fact]
+    public async Task RecoveryEvidenceIsPrivateToNamedAgentAcrossConcurrentConnections()
+    {
+        await using var sb = await TestSandbox.CreateAsync();
+        Directory.CreateDirectory(Path.Combine(sb.WorkspaceDir, "Docs"));
+        File.WriteAllText(Path.Combine(sb.WorkspaceDir, "Docs", "TODO.md"), "Shared durable task ledger");
+        var url = await sb.Host.Universal.StartLocalAsync(default);
+        var (_, ak) = sb.Host.Universal.Issue("disposable", collaborative: true);
+        var (_, bk) = sb.Host.Universal.Issue("disposable", collaborative: true);
+        using var a = Client(url, ak);
+        using var b = Client(url, bk);
+        var (_, aj) = await Call(a, "agent_join", new { username = "LEAD" });
+        var (_, bj) = await Call(b, "agent_join", new { username = "WORKER" });
+        Assert.True(aj["success"]!.GetValue<bool>(), aj.ToJsonString());
+        Assert.True(bj["success"]!.GetValue<bool>(), bj.ToJsonString());
+        var aid = aj["data"]!["agent"]!["id"]!.GetValue<string>();
+        var bid = bj["data"]!["agent"]!["id"]!.GetValue<string>();
+        sb.Host.Database.RecordToolCall("dotnet_test", "test", sb.WorkspaceDir, true, 1, "LEAD_PRIVATE_TEST", sessionId: aid);
+        sb.Host.Database.RecordToolCall("dotnet_test", "test", sb.WorkspaceDir, false, 1, "WORKER_PRIVATE_TEST", "test_failed", bid);
+        var responses = await Task.WhenAll(
+            Call(a, "project_context", new { resumeOnly = true }),
+            Call(b, "project_context", new { resumeOnly = true }));
+        var lead = responses[0].Body;
+        var worker = responses[1].Body;
+        Assert.True(lead["success"]!.GetValue<bool>(), lead.ToJsonString());
+        Assert.True(worker["success"]!.GetValue<bool>(), worker.ToJsonString());
+        Assert.Contains("LEAD_PRIVATE_TEST", lead.ToJsonString());
+        Assert.DoesNotContain("WORKER_PRIVATE_TEST", lead.ToJsonString());
+        Assert.Contains("WORKER_PRIVATE_TEST", worker.ToJsonString());
+        Assert.DoesNotContain("LEAD_PRIVATE_TEST", worker.ToJsonString());
+        Assert.Contains("Shared durable task ledger", lead.ToJsonString());
+        Assert.Contains("Shared durable task ledger", worker.ToJsonString());
+    }
 }

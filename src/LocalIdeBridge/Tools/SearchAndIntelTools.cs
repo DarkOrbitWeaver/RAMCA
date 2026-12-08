@@ -174,7 +174,19 @@ public sealed class SearchAndIntelTools
                     "Makefile", "build.gradle", "build.gradle.kts", "pom.xml", "project.godot", "AGENTS.md"
                 };
 
-                foreach (var file in WorkspaceTools.EnumerateWorkspaceFiles(ws, _guard, includeIgnored: false, ct))
+                // Reject irrelevant assets before performing expensive canonical path checks.
+                bool Candidate(string file)
+                {
+                    var ext = Path.GetExtension(file).ToLowerInvariant();
+                    var name = Path.GetFileName(file);
+                    return ext is ".sln" or ".slnx" or ".csproj" or ".fsproj" or ".vbproj" or ".uproject" or ".uplugin" or ".unity" or ".asmdef" or ".tscn" or ".umap" ||
+                        manifestNames.Contains(name) || name.Equals("ProjectVersion.txt", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("EditorBuildSettings.asset", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("manifest.json", StringComparison.OrdinalIgnoreCase) ||
+                        name.EndsWith(".Build.cs", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".Target.cs", StringComparison.OrdinalIgnoreCase) ||
+                        ext == ".json" && file.Contains(".ramca", StringComparison.OrdinalIgnoreCase);
+                }
+                foreach (var file in WorkspaceTools.EnumerateWorkspaceFiles(ws, _guard, includeIgnored: false, ct, Candidate))
                 {
                     var ext = Path.GetExtension(file).ToLowerInvariant();
                     var name = Path.GetFileName(file);

@@ -599,7 +599,7 @@ public sealed class StateDatabase : IDisposable
         }
     }
 
-    public IReadOnlyList<ToolCallRecord> ListToolCalls(string? sessionId = null, int limit = 25, int offset = 0, bool errorsOnly = false,IReadOnlyList<string>? workspaces=null)
+    public IReadOnlyList<ToolCallRecord> ListToolCalls(string? sessionId = null, int limit = 25, int offset = 0, bool errorsOnly = false,IReadOnlyList<string>? workspaces=null, bool engineeringOnly=false)
     {
         limit = Math.Clamp(limit, 1, 100);
         offset = Math.Max(0, offset);
@@ -612,6 +612,7 @@ public sealed class StateDatabase : IDisposable
             cmd.Parameters.AddWithValue("$sid", sessionId);
         }
         if (errorsOnly) where.Add("success = 0");
+        if (engineeringOnly) where.Add("tool_name IN ('run_command','dotnet_build','dotnet_test','compiler_diagnostics','workflow_run','workflow_cancel','git_commit','git_push')");
         if(WorkspacePredicate(cmd,workspaces) is {} workspacePredicate)where.Add(workspacePredicate);
         var whereSql = where.Count > 0 ? "WHERE " + string.Join(" AND ", where) : "";
 
@@ -668,6 +669,26 @@ public sealed class StateDatabase : IDisposable
             if (!r.Read()) throw new IOException("Operation reservation vanished; refusing to execute.");
             return (ReadOperation(r), created);
         }
+    }
+
+    public IReadOnlyList<OperationLedgerRecord> ListUncertainOperations(string workspace, string? sessionId, int limit = 9)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT operation_id, session_id, workspace, tool_name, arguments_sha256,
+                status, NULL, updated_at FROM operation_ledger
+            WHERE workspace = $ws AND ($sid IS NULL OR session_id = $sid)
+                AND status IN ('running','interrupted_unknown')
+            ORDER BY updated_at DESC LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$ws", workspace);
+        cmd.Parameters.AddWithValue("$sid", (object?)sessionId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 25));
+        using var reader = cmd.ExecuteReader();
+        var list = new List<OperationLedgerRecord>();
+        while (reader.Read()) list.Add(ReadOperation(reader));
+        return list;
     }
 
     public OperationLedgerRecord? GetOperation(string operationId)
@@ -1349,16 +1370,17 @@ public sealed class StateDatabase : IDisposable
         return result;
     }
 
-    public IReadOnlyList<GitCheckpointRecord> ListWorkspaceGitCheckpoints(string workspace, int limit = 10)
+    public IReadOnlyList<GitCheckpointRecord> ListWorkspaceGitCheckpoints(string workspace, int limit = 10, string? sessionId = null)
     {
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT id, session_id, workspace, branch, commit_sha, label, created_at
-            FROM git_checkpoints WHERE workspace = $ws
+            FROM git_checkpoints WHERE workspace = $ws AND ($sid IS NULL OR session_id = $sid)
             ORDER BY created_at DESC LIMIT $limit;
             """;
         cmd.Parameters.AddWithValue("$ws", workspace);
+        cmd.Parameters.AddWithValue("$sid", (object?)sessionId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 100));
         var list = new List<GitCheckpointRecord>();
         using var reader = cmd.ExecuteReader();
