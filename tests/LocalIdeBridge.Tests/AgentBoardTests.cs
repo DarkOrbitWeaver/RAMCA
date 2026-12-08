@@ -168,7 +168,7 @@ public sealed class AgentBoardTests
         var wait = board.WaitForEventsAsync(room, 0, 2000, recipient.Id, CancellationToken.None);
         board.Post(room, sender.Id, senderKey, "message", "Done", "wake-1", recipient.Id);
         Assert.True(await wait);
-        Assert.Equal(1, board.ReadEvents(room, 0, 10, recipient.Id).Events.Count);
+        Assert.Single(board.ReadEvents(room, 0, 10, recipient.Id).Events);
     }
 
     [Fact]

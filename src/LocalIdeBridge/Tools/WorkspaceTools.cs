@@ -108,6 +108,9 @@ public static class WorkspaceTools
                 var ws = guard.RequireActiveWorkspace();
                 // A public workspace capability does not disclose shared session history or notes.
                 var session = UniversalAgentAccess.Current is null ? db.GetSession(db.ActiveSessionId) : null;
+                if (session is not null && !string.Equals(session.Workspace, ws,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    session = null;
                 var repoPolicy = guard.LoadRepoPolicy(ws);
 
                 string? gitBranch = null;

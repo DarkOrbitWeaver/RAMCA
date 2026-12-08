@@ -44,9 +44,9 @@ public sealed class McpServer
     private readonly RedactingLogger _logger;
     private readonly JsonArray _toolCatalog;
     private readonly BoundedLruCache<string, McpSessionInfo> _mcpSessions = new(128, 256 * 1024, StringComparer.Ordinal);
-    private readonly BoundedRingBuffer<string> _sseNotifications = new(128);
+    private readonly BoundedRingBuffer<(string SessionId, string Payload)> _sseNotifications = new(128);
     private readonly object _sseSubLock = new();
-    private readonly List<TaskCompletionSource> _sseWaiters = [];
+    private readonly List<(string SessionId, TaskCompletionSource Waiter)> _sseWaiters = [];
     // Cancellation notifications identify an outstanding JSON-RPC request by transport/session and request id.
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _pendingToolCalls = new(StringComparer.Ordinal);
 
@@ -66,28 +66,33 @@ public sealed class McpServer
         _logger = logger;
         _toolCatalog = BuildToolCatalog(registry, config.Integrations.AdvertiseAgentBoardTools, config.Integrations.McpToolProfile);
 
-        _registry.OnToolCompleted += (toolName, result, ms) =>
+    }
+
+    // Only the MCP session that initiated a call may receive its completion.
+    // Local GUI/CLI, HTTP, jobs and other sessions retain their own audit paths.
+    private void NotifySessionCompletion(string sessionId, string toolName, ToolResult result)
+    {
+        if (!_config.Integrations.EnableMcpSseStream) return;
+        var summary = result.Summary;
+        if (summary.Length > 512) summary = summary[..512] + "…";
+        var note = new JsonObject
         {
-            var note = new JsonObject
+            ["jsonrpc"] = "2.0",
+            ["method"] = "notifications/message",
+            ["params"] = new JsonObject
             {
-                ["jsonrpc"] = "2.0",
-                ["method"] = "notifications/message",
-                ["params"] = new JsonObject
+                ["level"] = result.Success ? "info" : "error",
+                ["logger"] = "LocalIdeBridge",
+                ["data"] = new JsonObject
                 {
-                    ["level"] = result.Success ? "info" : "error",
-                    ["logger"] = "LocalIdeBridge",
-                    ["data"] = new JsonObject
-                    {
-                        ["tool"] = toolName,
-                        ["success"] = result.Success,
-                        ["durationMs"] = ms,
-                        ["summary"] = result.Summary
-                    }
+                    ["tool"] = toolName,
+                    ["success"] = result.Success,
+                    ["summary"] = summary
                 }
-            };
-            _sseNotifications.Push(note.ToJsonString());
-            SignalSseWaiters();
+            }
         };
+        _sseNotifications.Push((sessionId, note.ToJsonString()));
+        SignalSseWaiters(sessionId);
     }
 
     // Registration finishes before the MCP server is constructed. Cache the schema
@@ -345,13 +350,14 @@ public sealed class McpServer
                 var pending = _sseNotifications.SnapshotAfter(cursor, 50);
                 foreach (var item in pending)
                 {
-                    await ctx.Response.WriteAsync($"event: message\nid: {item.Sequence}\ndata: {item.Item}\n\n", ct);
                     cursor = item.Sequence;
+                    if (sid is null || !string.Equals(item.Item.SessionId, sid, StringComparison.Ordinal)) continue;
+                    await ctx.Response.WriteAsync($"event: message\nid: {item.Sequence}\ndata: {item.Item.Payload}\n\n", ct);
                 }
                 if (pending.Count > 0)
                     await ctx.Response.Body.FlushAsync(ct);
 
-                var waiter = RegisterSseWaiter();
+                var waiter = RegisterSseWaiter(sid ?? "");
                 if (waiter is null)
                 {
                     await ctx.Response.WriteAsync(": notification stream capacity reached; reconnect later\n\n", ct);
@@ -373,7 +379,7 @@ public sealed class McpServer
                 finally
                 {
                     // Timed-out/disconnected requests must not occupy the bounded waiter list.
-                    lock (_sseSubLock) _sseWaiters.Remove(waiter);
+                    lock (_sseSubLock) _sseWaiters.Remove((sid ?? "", waiter));
                 }
             }
         }
@@ -716,6 +722,8 @@ public sealed class McpServer
                 {
                     _pendingToolCalls.TryRemove(requestKey, out _);
                 }
+                if (!isStateless2026 && connectionBinding is not null && transportSession.StartsWith("mcp_", StringComparison.Ordinal))
+                    NotifySessionCompletion(transportSession, toolName, res);
                 var structuredNode = JsonSerializer.SerializeToNode(res, AppConfig.JsonOptions) as JsonObject ?? new JsonObject();
                 // Explicit modes avoid duplicate data without guessing what a client
                 // can parse. Auto preserves the existing legacy protocol contract.
@@ -882,26 +890,26 @@ public sealed class McpServer
         }
     }
 
-    private TaskCompletionSource? RegisterSseWaiter()
+    private TaskCompletionSource? RegisterSseWaiter(string sessionId)
     {
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_sseSubLock)
         {
             if (_sseWaiters.Count >= 32)
                 return null; // Fail closed: no busy-loop for a 33rd streaming connection.
-            _sseWaiters.Add(tcs);
+            _sseWaiters.Add((sessionId, tcs));
         }
         return tcs;
     }
 
-    private void SignalSseWaiters()
+    private void SignalSseWaiters(string sessionId)
     {
         List<TaskCompletionSource> copy;
         lock (_sseSubLock)
         {
             if (_sseWaiters.Count == 0) return;
-            copy = [.. _sseWaiters];
-            _sseWaiters.Clear();
+            copy = _sseWaiters.Where(w => w.SessionId == sessionId).Select(w => w.Waiter).ToList();
+            _sseWaiters.RemoveAll(w => w.SessionId == sessionId);
         }
         foreach (var w in copy) w.TrySetResult();
     }

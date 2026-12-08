@@ -125,4 +125,31 @@ public sealed class ProjectContextTests
         Assert.Contains("verify the build", third.GetProperty("handoff").ToString());
         Assert.NotEqual(version, third.GetProperty("contextVersion").GetString());
     }
+
+    [Fact]
+    public async Task CanonicalUnityLedgerTakesPrecedenceAndIsVersioned()
+    {
+        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        foreach (var (relative, content) in new[] {
+            ("Docs/TODO.md", "Next: verify Unity build."),
+            (".ramca/handoff.md", "stale duplicate"),
+            ("ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 6000.0.0f1") })
+        {
+            var path = Path.Combine(sb.WorkspaceDir, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllTextAsync(path, content);
+        }
+        var result = await sb.Host.Registry.InvokeAsync("project_context",
+            new JsonObject { ["includeHandoff"] = true });
+        Assert.True(result.Success, result.ErrorMessage);
+        var data = JsonSerializer.SerializeToElement(result.Data, AppConfig.JsonOptions);
+        Assert.Contains("verify Unity build", data.GetProperty("handoff").ToString());
+        Assert.DoesNotContain("stale duplicate", data.GetProperty("handoff").ToString());
+        Assert.Contains("Temp/", data.GetProperty("disposableDirectories").ToString());
+        Assert.False(data.TryGetProperty("supervisorNote", out _));
+        var next = await sb.Host.Registry.InvokeAsync("project_context",
+            new JsonObject { ["includeHandoff"] = true, ["ifVersion"] = data.GetProperty("contextVersion").GetString() });
+        Assert.True(JsonSerializer.SerializeToElement(next.Data, AppConfig.JsonOptions).GetProperty("unchanged").GetBoolean());
+    }
+
 }

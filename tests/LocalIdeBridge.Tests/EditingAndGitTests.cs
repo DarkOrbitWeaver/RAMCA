@@ -406,4 +406,22 @@ public sealed class EditingAndGitTests
         Assert.True(status.Success);
         Assert.Contains("feat/update", JsonSerializer.Serialize(status.Data));
     }
+
+    [Fact]
+    public async Task UnityGeneratedPathWarningDoesNotBlockEditsOrWarnOnDurablePaths()
+    {
+        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        Directory.CreateDirectory(Path.Combine(sb.WorkspaceDir, "ProjectSettings"));
+        File.WriteAllText(Path.Combine(sb.WorkspaceDir, "ProjectSettings", "ProjectVersion.txt"), "m_EditorVersion: 6000.0.0f1");
+        Directory.CreateDirectory(Path.Combine(sb.WorkspaceDir, "Temp"));
+        Directory.CreateDirectory(Path.Combine(sb.WorkspaceDir, "Docs"));
+        async Task<LocalIdeBridge.Tools.ToolResult> Create(string relative) =>
+            await sb.Host.Registry.InvokeAsync("create_file", new JsonObject { ["path"] = relative, ["content"] = "recovery" });
+        var temporary = await Create("Temp/package.txt");
+        Assert.True(temporary.Success, temporary.ErrorMessage);
+        Assert.Contains("Unity-generated directory", temporary.Summary);
+        var durable = await Create("Docs/package.txt");
+        Assert.True(durable.Success, durable.ErrorMessage);
+        Assert.DoesNotContain("Unity-generated directory", durable.Summary);
+    }
 }

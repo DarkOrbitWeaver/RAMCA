@@ -18,6 +18,17 @@ public static partial class EditingTools
     private const long MaxEditableFileBytes = 8 * 1024 * 1024; // 8 MB safety ceiling for text editing
     private const long MaxReversibleDeleteBytes = 256L * 1024 * 1024; // bounded portable undo storage for deleted files
 
+    // Warn only for Unity project-root generated locations; do not block temporary work.
+    private static string DisposablePathWarning(string workspace, IEnumerable<string> relativePaths)
+    {
+        if (!relativePaths.Any(path =>
+            path.StartsWith("Temp/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("Library/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("obj/", StringComparison.OrdinalIgnoreCase))) return "";
+        if (!File.Exists(Path.Combine(workspace, "ProjectSettings", "ProjectVersion.txt"))) return "";
+        return " Warning: Unity-generated directory; keep important artifacts and recovery instructions in durable project storage.";
+    }
+
     [GeneratedRegex(@"^@@\s+-(?<oldStart>\d+)(?:,(?<oldCount>\d+))?\s+\+(?<newStart>\d+)(?:,(?<newCount>\d+))?\s+@@", RegexOptions.Compiled)]
     private static partial Regex HunkHeaderRegex();
 
@@ -261,7 +272,7 @@ public static partial class EditingTools
 
                 onFileMutated?.Invoke(full);
                 return Task.FromResult(ToolResult.Ok(
-                    $"{(existed ? "Overwrote" : "Created")} '{rel}' (+{newLineCount}/-{oldLineCount} lines).",
+                    $"{(existed ? "Overwrote" : "Created")} '{rel}' (+{newLineCount}/-{oldLineCount} lines)." + DisposablePathWarning(ws, new[] { rel }),
                     new
                     {
                         editId,
@@ -357,7 +368,7 @@ public static partial class EditingTools
 
                 onFileMutated?.Invoke(full);
                 return Task.FromResult(ToolResult.Ok(
-                    $"Updated '{rel}' lines {start}..{end} (+{added}/-{removed}).",
+                    $"Updated '{rel}' lines {start}..{end} (+{added}/-{removed})." + DisposablePathWarning(ws, new[] { rel }),
                     new
                     {
                         editId,
@@ -604,7 +615,7 @@ public static partial class EditingTools
                     try { onFileMutated?.Invoke(item.FullPath); } catch { /* cache invalidation must not fail a committed transaction */ }
 
                 return Task.FromResult(ToolResult.Ok(
-                    $"Applied patch across {fileResults.Count} file(s) (+{totalAdded}/-{totalRemoved} lines).",
+                    $"Applied patch across {fileResults.Count} file(s) (+{totalAdded}/-{totalRemoved} lines)." + DisposablePathWarning(ws, staged.Select(s => s.RelPath)),
                     new { transactionId = tx.Id, totalLinesAdded = totalAdded,
                           totalLinesRemoved = totalRemoved, changedFiles = staged.Select(s => s.RelPath).ToArray(), edits = fileResults }));
             });
@@ -853,7 +864,7 @@ public static partial class EditingTools
                 onFileMutated?.Invoke(src);
                 onFileMutated?.Invoke(dst);
                 return Task.FromResult(ToolResult.Ok(
-                    $"Moved '{srcRel}' to '{dstRel}' with reversible source and destination edits.",
+                    $"Moved '{srcRel}' to '{dstRel}' with reversible source and destination edits." + DisposablePathWarning(ws, new[] { dstRel }),
                     new
                     {
                         sourcePath = srcRel, destinationPath = dstRel,

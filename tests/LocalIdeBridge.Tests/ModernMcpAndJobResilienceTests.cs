@@ -127,7 +127,9 @@ public sealed class ModernMcpAndJobResilienceTests
         using var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var tools = JsonNode.Parse(await response.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray();
-        Assert.Equal(19, tools.Count);
+        Assert.Equal(26, tools.Count);
+        foreach (var name in new[] { "run_command", "read_file", "read_log", "job_cancel", "create_file", "symbol_search", "git_commit" })
+            Assert.Contains(tools, t => t?["name"]?.GetValue<string>() == name);
         Assert.DoesNotContain(tools, t => t?["name"]?.GetValue<string>() == "inspect_type");
         var schema = await sb.Host.Registry.InvokeAsync("tool_discover", new JsonObject { ["query"] = "inspect_type" });
         Assert.True(schema.Success, schema.ErrorMessage);
@@ -497,4 +499,48 @@ public sealed class ModernMcpAndJobResilienceTests
         using var batchResponse = await client.SendAsync(batch);
         Assert.Equal(HttpStatusCode.BadRequest, batchResponse.StatusCode);
     }
+
+    [Fact]
+    public async Task LegacyCompletionReplayIsScopedToInitiatingSession()
+    {
+        await using var sb = await TestSandbox.CreateAsync();
+        using var client = sb.CreateClient();
+        async Task<string> Initialize()
+        {
+            using var response = await client.PostAsync("mcp", TestSandbox.JsonBody(new {
+                jsonrpc = "2.0", id = 1, method = "initialize",
+                @params = new { protocolVersion = "2025-06-18", capabilities = new { }, clientInfo = new { name = "test", version = "1" } }
+            }));
+            response.EnsureSuccessStatusCode();
+            return response.Headers.GetValues("Mcp-Session-Id").Single();
+        }
+        async Task Call(string session, string name)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "mcp") {
+                Content = TestSandbox.JsonBody(new { jsonrpc = "2.0", id = 2, method = "tools/call", @params = new { name, arguments = new { } } })
+            };
+            request.Headers.Add("Mcp-Session-Id", session);
+            using var response = await client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+        }
+        var a = await Initialize();
+        var b = await Initialize();
+        await Call(b, "workspace_list");
+        await sb.Host.Registry.InvokeAsync("workspace_list", new JsonObject());
+        await Call(a, "workspace_status");
+        using var get = new HttpRequestMessage(HttpMethod.Get, "mcp");
+        get.Headers.Add("Mcp-Session-Id", a);
+        get.Headers.Add("Last-Event-ID", "0");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var replay = await client.SendAsync(get, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        replay.EnsureSuccessStatusCode();
+        using var stream = new StreamReader(await replay.Content.ReadAsStreamAsync(timeout.Token));
+        string? line;
+        do { line = await stream.ReadLineAsync(timeout.Token); }
+        while (line is not null && !line.StartsWith("data: ", StringComparison.Ordinal));
+        Assert.NotNull(line);
+        Assert.Contains("workspace_status", line);
+        Assert.DoesNotContain("workspace_list", line);
+    }
+
 }

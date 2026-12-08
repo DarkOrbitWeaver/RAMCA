@@ -1,0 +1,57 @@
+{
+  "measuredAtUtc": "2026-12-08T12:33:03.917493+00:00",
+  "environment": {
+    "os": "Microsoft Windows 10.0.26300",
+    "dotnetVersion": "10.0.15"
+  },
+  "scope": "Current binary, equivalent loopback MCP reads; excludes remote transport and model context.",
+  "startupMs": 304.46,
+  "separateLegacyReads": {
+    "calls": 3,
+    "samples": 15,
+    "medianMs": 21.983,
+    "p95Ms": 22.572,
+    "meanResponseBytes": 17427.8
+  },
+  "batchedSingleCopyRead": {
+    "calls": 1,
+    "samples": 15,
+    "medianMs": 7.478,
+    "p95Ms": 8.06,
+    "meanResponseBytes": 3853.9
+  },
+  "unchangedConditionalRead": {
+    "calls": 1,
+    "samples": 15,
+    "medianMs": 7.359,
+    "p95Ms": 11.112,
+    "meanResponseBytes": 790
+  },
+  "idle": {
+    "sampleWindowMs": 3003,
+    "workingSetMb": 90.46,
+    "cpuPercent": 2.208
+  },
+  "toolTimings": [
+    {
+      "tool": "read_range",
+      "calls": 48,
+      "errors": 0,
+      "meanHandlerMs": 0.978,
+      "meanAuditMs": 5.802,
+      "maxHandlerMs": 13.184,
+      "maxAuditMs": 9.581,
+      "p95HandlerAndAuditUpperMs": 10
+    },
+    {
+      "tool": "read_context",
+      "calls": 32,
+      "errors": 0,
+      "meanHandlerMs": 1.054,
+      "meanAuditMs": 5.842,
+      "maxHandlerMs": 5.719,
+      "maxAuditMs": 9.474,
+      "p95HandlerAndAuditUpperMs": 25
+    }
+  ]
+}

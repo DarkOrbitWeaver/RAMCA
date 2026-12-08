@@ -24,7 +24,9 @@ public static class ProjectContextTools
                 new("maxTreeEntries", "integer", "Maximum shallow repository entries (10-180).", Default: 60),
                 new("maxDepth", "integer", "Tree depth (1-5).", Default: 3),
                 new("ifVersion", "string", "Previous contextVersion; returns only a marker if unchanged."),
-                new("includeHandoff", "boolean", "Read the project-owned .ramca/handoff.md notebook (bounded, untrusted content).", Default: false)
+                new("includeHandoff", "boolean", "Read the canonical Docs/TODO.md if present; otherwise .ramca/handoff.md (bounded project data).", Default: false),
+                new("handoffPath", "string", "Optional explicit workspace-relative task ledger; requires includeHandoff."),
+                new("includeSupervisorNote", "boolean", "Include the shared supervisor note explicitly.", Default: false)
             ],
             Handler: async (args, ctx, ct) =>
             {
@@ -67,7 +69,6 @@ public static class ProjectContextTools
                     ["dirtyFileCount"] = status?["modifiedOrUntrackedCount"]?.DeepClone(),
                     ["isGitRepository"] = status?["isGitRepository"]?.DeepClone(),
                     ["sessionId"] = ctx.SessionId,
-                    ["supervisorNote"] = status?["supervisorSteeringNote"]?.DeepClone(),
                     ["solutions"] = Take(projectInfo, "solutions", maxProjects),
                     ["projects"] = Take(projectInfo, "projects", maxProjects),
                     ["manifests"] = Take(projectInfo, "manifests", maxProjects),
@@ -82,12 +83,20 @@ public static class ProjectContextTools
                         (projectInfo?["engineEntryCount"]?.GetValue<int>() ?? 0) > 24,
                     ["errors"] = errors
                 };
+                if (args.OptionalBool("includeSupervisorNote", false))
+                    payload["supervisorNote"] = status?["supervisorSteeringNote"]?.DeepClone();
+                if ((payload["projectKinds"] as JsonArray)?.Any(k => k?.ToString() == "Unity") == true)
+                    payload["disposableDirectories"] = new JsonArray("Temp/", "Library/", "obj/");
                 // The handoff is explicitly requested project data, not an instruction to execute.
                 if (args.OptionalBool("includeHandoff", false))
                 {
+                    var ledger = args.OptionalString("handoffPath");
+                    if (string.IsNullOrWhiteSpace(ledger))
+                        ledger = File.Exists(guard.ResolvePath("Docs/TODO.md", forWrite: false))
+                            ? "Docs/TODO.md" : ".ramca/handoff.md";
                     var notebook = await registry.InvokeAsync("read_context", new JsonObject
                     {
-                        ["items"] = new JsonArray(new JsonObject { ["path"] = ".ramca/handoff.md" }),
+                        ["items"] = new JsonArray(new JsonObject { ["path"] = ledger }),
                         ["maxBytes"] = 6000
                     }, pinned, ct).ConfigureAwait(false);
                     payload["handoff"] = Data(notebook, "handoff");

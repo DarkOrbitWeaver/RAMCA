@@ -12,7 +12,9 @@ public static class DiscoveryTools
         "text_search" or "filename_search" or "read_context" or "apply_patch" or
         "replace_range" or "job_start" or "job_events" or "job_status" or
         "execute_once" or "operation_status" or "git_status" or "git_diff" or
-        "workflow_run" or "tool_discover" or "tool_read";
+        "workflow_run" or "tool_discover" or "tool_read" or
+        "run_command" or "read_file" or "read_log" or "job_cancel" or
+        "create_file" or "symbol_search" or "git_commit";
 
     public static IEnumerable<ToolDefinition> Create(ToolRegistry registry)
     {

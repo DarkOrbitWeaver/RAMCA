@@ -64,3 +64,21 @@ This creates an isolated disposable project in `%TEMP%`, runs all measurements i
 ## Quick agent-efficiency verification
 
 Run `LocalIdeBridge.exe benchmark --quick --output benchmark-agent.json` (or `dotnet run --project src/LocalIdeBridge -c Release --no-build -- benchmark --quick --output benchmark-agent.json`). It creates a disposable local workspace, warms both paths, compares 15 samples of three separate legacy range requests against one batched single-copy request with equivalent source, verifies conditional unchanged reads, and reports response bytes, median/p95 loopback latency, handler/audit timing and idle resources. It does not use a real project or measure ChatGPT latency, token billing, or the previous binary. The full historical stress benchmark remains available without `--quick`.
+
+## December 8, 2026 — game-development efficiency pass
+
+Windows 11, SDK 10.0.404; baseline revision `37d2e83`. Both benchmark files are retained under `artifacts/`. These are 15-sample loopback comparisons, not remote or model-token measurements.
+
+| Metric | Baseline | Updated |
+|---|---:|---:|
+| Three legacy range reads, mean response bytes | 17427.8 | 17427.8 |
+| Batched single-copy read, mean response bytes | 3853.9 | 3766.9 |
+| Conditional unchanged read, mean response bytes | 790 | 703 |
+| Batched read median (ms) | 7.478 | 7.172 |
+| Idle working set (MiB) | 90.46 | 89.46 |
+
+The benchmark fixture's temporary path was shortened for the updated run; the 87-byte response difference is not attributable to an optimization. No performance gain is claimed from small latency/resource variations. The original benchmark already demonstrates the benefit of batching and single-copy retrieval.
+
+The observed connector catalog was 75 tools / 43,505 bytes of serialized descriptions and names. Filtering that same metadata to the new 26-tool compact allowlist yields 17,132 bytes (60.6% smaller than standard); this is a catalog estimate, not observed ChatGPT prompt consumption. The previous 19-tool compact catalog was smaller but omitted common direct engineering tools. Standard and compatible result mode remain available; choose compact and a verified single-copy mode in Desktop Settings.
+
+Validation: Release build with warnings as errors, 178 passed, 0 failed, 2 skipped (real tunnel and symlink/reparse fixture). The initial baseline candidate tests failed under the live host's long redirected temporary path; both passed with TEMP/TMP set to a short isolated checkout directory. Both Windows x64 release executables published successfully. Regression tests cover compact discovery, scoped legacy MCP replay, canonical task ledger/versioning and disposable Unity paths. No live game workspace or host was used as a benchmark fixture. End-to-end ChatGPT token usage, real Unity workflows and full concurrent-client performance remain unmeasured.
