@@ -36,6 +36,7 @@ public static partial class EditingTools
         host.EndsWith(".oaiusercontent.com", StringComparison.OrdinalIgnoreCase) ||
         host.Equals("files.openai.com", StringComparison.OrdinalIgnoreCase) ||
         host.Equals("oaisdmntprkoreacentral.blob.core.windows.net", StringComparison.OrdinalIgnoreCase) ||
+        host.Equals("oaisdmntprdenmarkeast.blob.core.windows.net", StringComparison.OrdinalIgnoreCase) ||
         host.Equals("oaidalleapiprodscus.blob.core.windows.net", StringComparison.OrdinalIgnoreCase);
 
     // Never log signed URLs, paths, query strings, IDs, or arbitrary object fields.

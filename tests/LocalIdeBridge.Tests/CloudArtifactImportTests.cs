@@ -105,6 +105,7 @@ public sealed class CloudArtifactImportTests
     [InlineData("https://cdn.files.oaiusercontent.com/a")]
     [InlineData("https://files.openai.com/a")]
     [InlineData("https://oaisdmntprkoreacentral.blob.core.windows.net/a")]
+    [InlineData("https://oaisdmntprdenmarkeast.blob.core.windows.net/a")]
     [InlineData("https://oaidalleapiprodscus.blob.core.windows.net/a")]
     public async Task KnownFileHostsAreAccepted(string url)
     {
