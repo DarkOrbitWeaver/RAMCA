@@ -1,0 +1,63 @@
+# Binary artifact transfer
+
+RAMCA now separates **transfer** (bytes arriving from another environment), **preservation** (an existing local file saved from disposable storage), and **publication** (a verified, journaled edit). No file type is executed, imported into Unity, unpacked or interpreted by the bridge. Images, audio, FBX, Blender files, ZIPs, PDFs and other binary files use the same byte path.
+
+## Choose the actual source
+
+- A client with the file bytes and an authenticated RAMCA HTTP connection uses raw byte chunks. No Base64 needs to enter an LLM prompt.
+- MCP-only clients that can access bytes can use `artifact_upload` with bounded Base64 chunks. This is a compatibility path, not a way to magically access the model's cloud filesystem. Do not invent bytes or ask the model to transcribe a large binary.
+- The desktop's overflow menu **Import downloaded files…** accepts owner-selected local files, then publishes them to a trusted workspace through the same verified transfer tools. No overwrite; multiple files are independent edits. If one fails, earlier successful files remain journaled.
+- If the asset already exists inside the workspace, use `artifact_recovery` when preserving important temporary output. It does not import cloud attachments.
+- OpenAI-generated files are not automatically accessible to RAMCA. A ChatGPT client must have both byte access and an authorized transport. Some hosted execution environments prohibit outbound HTTP; a local server change cannot change those restrictions. The owner-selected import remains available in that case.
+
+## Automated client
+
+The repository includes `scripts/ramca-transfer.py`, a Python 3 standard-library client. Run it in the environment containing the source file, **if** that environment is permitted to reach RAMCA. Python is optional; the server and desktop do not depend on it.
+
+Configure `RAMCA_BASE_URL` (the server base URL, not /mcp), `RAMCA_ACCESS_KEY` in the client's private environment, and `RAMCA_WORKSPACE` if needed. For a named collaborative candidate, the existing `RAMCA_CANDIDATE` header can be supplied. Use the authorized connection and keep its credential out of prompts, source files, command history and logs. Remote connections require HTTPS. Local loopback HTTP is allowed. The helper does not follow redirects.
+
+    python scripts/ramca-transfer.py upload concept.png Docs/References/concept.png
+    python scripts/ramca-transfer.py download Assets/Textures/floor.png floor.png
+
+For an interrupted upload, use the same source, destination, credentials, and printed `--upload-id`. To explicitly replace a file, inspect its current hash and supply `--replace-sha256 HASH`. The client rechecks the published file hash. Download publishes a verified new file without overwrite; the local filesystem must support hard links. If a smaller configured request limit applies, set `--chunk-size` accordingly. The client never extracts archives or runs downloaded content.
+
+## MCP or JSON HTTP
+
+Both new tools are directly advertised in the standard and compact catalogs. After upgrading, refresh or reconnect clients with cached tool schemas.
+
+### Upload
+
+Use the same explicit workspace, destination and client-generated 32 hexadecimal UUID for every request.
+
+1. `artifact_upload(action: "begin", uploadId, path, sizeBytes, sha256, expectedSha256?)`. The expected SHA-256 is mandatory if the destination exists. Omitting it means create a new file.
+2. `artifact_upload(action: "chunk", uploadId, path, offset, dataBase64)`. Each chunk is 1 MiB maximum **decoded** bytes; configured transport request limits may be lower. Use the returned `nextOffset`. Resending an identical fully staged chunk is safe; overlapping partial or different bytes are refused.
+3. `artifact_upload(action: "status", uploadId, path)` returns current staging offset or a recorded publication receipt. An interrupted write resumes from actual staged length.
+4. `artifact_upload(action: "finish", uploadId, path)` requires the full declared size and SHA-256, rechecks destination preimage and permissions, creates a verified undo backup for replacements, and publishes atomically through the edit journal.
+5. `artifact_upload(action: "abort", uploadId, path)` discards only uncommitted staging. A committed transfer returns the existing receipt rather than deleting the workspace file. Use normal journal undo for a published edit.
+
+A completed receipt identifies the historical edit; it is not proof nobody subsequently changed or reverted the destination. Inspect current bytes when that matters. Each file has its own transaction; a collection is not an all-or-nothing batch.
+
+### Read
+
+`artifact_read(action: "info", path)` returns byte count, SHA-256 and a file version token. `artifact_read(action: "chunk", path, version, offset, count)` returns bounded Base64, chunk SHA-256, offset and size. The version token detects ordinary length/last-write changes; the full checksum is required for end-to-end content integrity. The reader does not follow paths outside the authorized workspace.
+
+## Raw HTTP
+
+Use existing authenticated routes, with the same bearer authentication and workspace/candidate headers as other requests. Begin/status/finish/abort and read-info remain ordinary JSON requests.
+
+- POST `/api/v1/tools/artifact_upload/invoke?uploadId=ID&path=ENCODED_PATH&offset=0` with Content-Type `application/octet-stream` and the raw bytes. Do not wrap chunks in async jobs or operation IDs.
+- POST `/api/v1/tools/artifact_read/invoke` with a normal JSON chunk request and Accept `application/octet-stream`. Successful direct chunks return raw bytes and `X-RAMCA-Chunk-Sha256`, `X-RAMCA-File-Size` and `X-RAMCA-Offset` headers. Errors remain JSON.
+
+Raw bytes are converted inside the host to the shared bounded handler input. Both private and universal invitation HTTP listeners use the same authorization, candidate scopes, workspace guard, pause state, resource limits and journal. The raw option avoids model-visible Base64; it is not a new unauthenticated file server.
+
+## Limits and safety
+
+- 256 MiB per artifact, 1 MiB per chunk, 16 pending transfers and a total of 512 MiB reserved staging size. Up to 1024 retained manifests (including completed receipts), expired after 24 hours of inactivity; abandoned staging is pruned during transfer use. These are bounded defaults, not OS free-space guarantees.
+- Staging is in portable host data, not Unity Temp or project assets. A destination is invisible until the full checksum verifies. The edit journal records published bytes and undo preimage, not all chunk data.
+- Pending transfers are scoped to workspace, destination and initiating identity/session. Named agents must have their current identity and edit capability; a solo invitation is bound to the same invitation lifetime. Direct clients share the default local session as before. Resume after reconnect depends on retaining the relevant identity/session and manifest. No automatic replay after ambiguous publication; inspect status and journal.
+- Path escapes, Git internals, denied paths, disabled writes, task scopes, candidate constraints and revocations retain their existing restrictions. Exact destination hashes prevent routine stale overwrites. Existing host and filesystem concurrency boundaries still apply.
+- No arbitrary remote URL pull, credential extraction, third-party relay, browser automation, automatic execution or archive extraction.
+
+## Verification — 9 December 2026
+
+Windows warning-as-error core and desktop builds passed. Full suite: 187 passed, 0 failed, 2 environment-dependent skips. New tests cover binary round-trip over authenticated raw HTTP (2 MiB + 39 bytes), resumable offsets, identical-chunk retry, conflicting chunks, corrupt hashes, stale/verified overwrite and undo, forbidden paths and disabled writes, separate invitation ownership and revocation. The isolated desktop smoke passed owner-selected file import through the actual transfer handler as well as existing UI and approval checks. Both Windows x64 executables staged without replacing the running host. The optional Python helper was not executed end-to-end on a source-side runtime; no real hosted ChatGPT image was transferred. Refresh the actual connector after installing before claiming end-to-end compatibility.

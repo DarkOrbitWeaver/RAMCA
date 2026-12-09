@@ -14,7 +14,7 @@ public static class DiscoveryTools
         "execute_once" or "operation_status" or "git_status" or "git_diff" or
         "workflow_run" or "tool_discover" or "tool_read" or
         "run_command" or "read_file" or "read_log" or "job_cancel" or
-        "create_file" or "symbol_search" or "git_commit";
+        "create_file" or "symbol_search" or "git_commit" or "artifact_upload" or "artifact_read";
 
     public static IEnumerable<ToolDefinition> Create(ToolRegistry registry)
     {

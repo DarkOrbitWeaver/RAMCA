@@ -103,7 +103,10 @@ public static class HttpApiEndpoints
             if (registry.Find(toolName) is null)
                 return Results.NotFound(new { ok = false, error = new { code = "unknown_tool", message = $"Unknown tool '{toolName}'." } });
 
-            var (argsObj, parseErr) = await ReadJsonObjectBodyAsync(ctx, ct);
+            var rawUpload = ArtifactTransport.IsRawUpload(toolName, ctx.Request);
+            if (rawUpload && (ctx.Request.Query.ContainsKey("async") || ctx.Request.Headers.ContainsKey("X-RAMCA-Operation-Id")))
+                return Results.BadRequest(new { ok = false, error = new { code = "invalid_arguments", message = "Raw chunks are synchronous and retry-safe; do not wrap them in jobs or operation IDs." } });
+            var (argsObj, parseErr) = rawUpload ? await ArtifactTransport.ReadChunkAsync(ctx.Request, ct) : await ReadJsonObjectBodyAsync(ctx, ct);
             if (parseErr is not null)
                 return Results.BadRequest(new { ok = false, error = new { code = "malformed_json", message = parseErr } });
 
@@ -133,7 +136,7 @@ public static class HttpApiEndpoints
 
             var result = await registry.InvokeClientAsync(toolName, argsObj, workspace, operationId, ct);
             var status = result.Success ? StatusCodes.Status200OK : MapErrorStatusCode(result.ErrorCode);
-            return Results.Json(result, AppConfig.JsonOptions, statusCode: status);
+            return ArtifactTransport.RawDownload(toolName, ctx, result) ?? Results.Json(result, AppConfig.JsonOptions, statusCode: status);
         });
 
         // Convenience REST routes mapped directly to shared ToolRegistry tools.

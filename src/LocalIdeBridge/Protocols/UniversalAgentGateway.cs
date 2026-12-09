@@ -293,11 +293,22 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             JsonObject args;
             try
             {
-                var node = await JsonNode.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
-                if (node is not JsonObject obj) return Error("malformed_json", "Request body must be a JSON object.", 400);
-                args = obj;
-                if (args.Count == 1 && args["arguments"] is JsonObject inner && toolName != "job_start")
-                    args = (JsonObject)inner.DeepClone();
+                if (ArtifactTransport.IsRawUpload(toolName, context.Request))
+                {
+                    if (context.Request.Headers.ContainsKey("X-RAMCA-Operation-Id"))
+                        return Error("invalid_arguments", "Raw chunks are retry-safe; do not wrap them in operation IDs.", 400);
+                    var (body, error) = await ArtifactTransport.ReadChunkAsync(context.Request, context.RequestAborted);
+                    if (error is not null) return Error("invalid_arguments", error, 400);
+                    args = body;
+                }
+                else
+                {
+                    var node = await JsonNode.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
+                    if (node is not JsonObject obj) return Error("malformed_json", "Request body must be a JSON object.", 400);
+                    args = obj;
+                    if (args.Count == 1 && args["arguments"] is JsonObject inner && toolName != "job_start")
+                        args = (JsonObject)inner.DeepClone();
+                }
             }
             catch (JsonException) { return Error("malformed_json", "Request body must be valid JSON.", 400); }
             catch (Microsoft.AspNetCore.Http.BadHttpRequestException ex) when (ex.StatusCode == 413)
@@ -332,6 +343,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
 
             var result = await _registry.InvokeClientAsync(toolName, args, session.ExecutionWorkspace,
                 context.Request.Headers["X-RAMCA-Operation-Id"].FirstOrDefault(), context.RequestAborted);
+            if (ArtifactTransport.RawDownload(toolName, context, result) is { } raw) return raw;
             object payload=result;
             if(context.Request.Headers["X-RAMCA-Notifications"]=="1" && session.Collaborative &&
                 toolName is not ("agent_join" or "agent_resume" or "board_sync" or "board_ack" or "board_wait"))

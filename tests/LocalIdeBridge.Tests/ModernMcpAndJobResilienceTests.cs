@@ -127,8 +127,8 @@ public sealed class ModernMcpAndJobResilienceTests
         using var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var tools = JsonNode.Parse(await response.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray();
-        Assert.Equal(26, tools.Count);
-        foreach (var name in new[] { "run_command", "read_file", "read_log", "job_cancel", "create_file", "symbol_search", "git_commit" })
+        Assert.Equal(28, tools.Count);
+        foreach (var name in new[] { "run_command", "read_file", "read_log", "job_cancel", "create_file", "symbol_search", "git_commit", "artifact_upload", "artifact_read" })
             Assert.Contains(tools, t => t?["name"]?.GetValue<string>() == name);
         Assert.DoesNotContain(tools, t => t?["name"]?.GetValue<string>() == "inspect_type");
         var schema = await sb.Host.Registry.InvokeAsync("tool_discover", new JsonObject { ["query"] = "inspect_type" });

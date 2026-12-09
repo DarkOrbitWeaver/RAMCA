@@ -209,6 +209,7 @@ internal sealed partial class MainWindow
             new("Settings","settings",()=>Navigate("Settings"),"Ctrl+,"),
             new("Find action…","search",OpenPalette,"Ctrl+K"),
             new("Manage projects…","folder",()=>Navigate("Workspaces")),
+            new("Import downloaded files…","folder",()=>_=ImportDownloadedFiles()),
             new("Manage public invitations…","key",OpenPublicKeys),
             new("Copy MCP endpoint","copy",CopyEndpoint),
             MenuEntry.Separator,

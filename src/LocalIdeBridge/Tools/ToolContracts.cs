@@ -149,6 +149,8 @@ public static class ArgReader
             return defaultValue;
         if (node.GetValueKind() == JsonValueKind.Number && node.AsValue().TryGetValue<long>(out var v))
             return v;
+        if (node.GetValueKind() == JsonValueKind.Number && node.AsValue().TryGetValue<int>(out var small))
+            return small;
         if (node.GetValueKind() == JsonValueKind.String && long.TryParse(node.GetValue<string>(), out var parsed))
             return parsed;
         throw new ArgumentException($"Parameter '{name}' must be an integer.");

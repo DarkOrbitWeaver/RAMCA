@@ -62,6 +62,14 @@ internal static class DesktopSmoke
                 while(!form.ReadyForSmoke&&start.Elapsed<TimeSpan.FromSeconds(15))await Task.Delay(100);
                 Require(form.ReadyForSmoke,"Host online");
                 var h=form.SmokeHost;passed.Add("Host started in isolated portable home.");
+                await form.SmokeRefreshSnapshot();
+                var localAsset=Path.Combine(root,"downloaded-fixture.bin");
+                var localBytes=new byte[]{0,255,42,128,0,13,10};
+                File.WriteAllBytes(localAsset,localBytes);
+                await form.SmokeImportArtifact(localAsset,"Imports/fixture.bin");
+                Require(File.ReadAllBytes(Path.Combine(ws,"Imports/fixture.bin")).SequenceEqual(localBytes),"Owner-selected binary import");
+                Require(h.Database.ListRecentEdits(limit:10).Any(e=>e.Operation=="artifact_upload"),"Import is journaled");
+                passed.Add("Owner-selected binary import verified through the desktop transfer path.");
                 var url=await h.Universal.StartLocalAsync(default);
                 var (_,key)=h.Universal.Issue("Fixture",collaborative:true);
                 var (_,key2)=h.Universal.Issue("Fixture",collaborative:true);
