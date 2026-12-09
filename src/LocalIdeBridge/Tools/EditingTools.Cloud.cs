@@ -22,12 +22,46 @@ public static partial class EditingTools
         ["additionalProperties"] = false
     };
 
-    // The documented OpenAI file service, not a general-purpose URL downloader.
+    // File inputs can use different OpenAI content delivery hosts. Azure storage
+    // is multi-tenant: only explicitly known accounts, never the whole suffix.
     internal static bool IsCloudFileUrl(string value, out Uri? uri) =>
         Uri.TryCreate(value, UriKind.Absolute, out uri) &&
         uri.Scheme == Uri.UriSchemeHttps && uri.Port == 443 &&
-        uri.Host.Equals("files.oaiusercontent.com", StringComparison.OrdinalIgnoreCase) &&
+        uri.HostNameType == UriHostNameType.Dns &&
+        IsCloudFileHost(uri.IdnHost) &&
         uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 && value.Length <= 16384;
+
+    private static bool IsCloudFileHost(string host) =>
+        host.Equals("oaiusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".oaiusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+        host.Equals("files.openai.com", StringComparison.OrdinalIgnoreCase) ||
+        host.Equals("oaisdmntprkoreacentral.blob.core.windows.net", StringComparison.OrdinalIgnoreCase) ||
+        host.Equals("oaidalleapiprodscus.blob.core.windows.net", StringComparison.OrdinalIgnoreCase);
+
+    // Never log signed URLs, paths, query strings, IDs, or arbitrary object fields.
+    private static ToolResult? ValidateCloudReference(JsonNode? reference, int index, out Uri? uri)
+    {
+        uri = null;
+        if (reference is not JsonObject file)
+            return ToolResult.Fail("file_reference_not_resolved",
+                $"File {index}: ChatGPT did not supply a file object (received {reference?.GetValueKind().ToString() ?? "null"}). Select an authorized attachment; a plain file ID cannot be downloaded.");
+        if (file["file_id"] is not JsonValue id || !id.TryGetValue<string>(out var fileId) ||
+            string.IsNullOrWhiteSpace(fileId))
+            return ToolResult.Fail("file_reference_missing_id", $"File {index}: host file object has no usable file_id.");
+        if (file["download_url"] is not JsonValue link || !link.TryGetValue<string>(out var url) ||
+            string.IsNullOrWhiteSpace(url))
+            return ToolResult.Fail("file_reference_missing_url", $"File {index}: host file object has no usable download_url. Obtain a fresh authorized reference.");
+        if (!IsCloudFileUrl(url, out uri))
+        {
+            if (uri is null || uri.Scheme != Uri.UriSchemeHttps || uri.Port != 443 ||
+                uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 || url.Length > 16384 ||
+                uri.HostNameType != UriHostNameType.Dns)
+                return ToolResult.Fail("file_reference_invalid_url", $"File {index}: invalid HTTPS file URL format.");
+            return ToolResult.Fail("file_reference_host_denied",
+                $"File {index}: file download host is not allowlisted: {uri.IdnHost}. No download attempted.");
+        }
+        return null;
+    }
 
     public static IEnumerable<ToolDefinition> CloudArtifactTools(PortablePaths paths, WorkspaceGuard guard,
         StateDatabase db, Action<string>? onFileMutated, HttpMessageHandler? testHandler = null)
@@ -51,12 +85,8 @@ public static partial class EditingTools
                 var unique = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
                 for (int i = 0; i < files.Count; i++)
                 {
-                    if (files[i] is not JsonObject file ||
-                        file["file_id"] is not JsonValue id || !id.TryGetValue<string>(out var fileId) ||
-                        string.IsNullOrWhiteSpace(fileId) ||
-                        file["download_url"] is not JsonValue link || !link.TryGetValue<string>(out var url) ||
-                        !IsCloudFileUrl(url, out var uri))
-                        return ToolResult.Fail("file_reference_required", $"File {i + 1} needs a host-authorized HTTPS reference from files.oaiusercontent.com. Do not construct a URL; refresh the file selection.");
+                    if (ValidateCloudReference(files[i], i + 1, out var uri) is { } referenceError)
+                        return referenceError;
                     if (destinations[i] is not JsonValue destination || !destination.TryGetValue<string>(out var rel) ||
                         string.IsNullOrWhiteSpace(rel) || Path.IsPathRooted(rel))
                         return ToolResult.Fail("invalid_arguments", "Destination paths must be explicit and workspace-relative.");

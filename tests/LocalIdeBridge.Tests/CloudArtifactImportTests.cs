@@ -96,7 +96,48 @@ public sealed class CloudArtifactImportTests
         var tool = EditingTools.CloudArtifactTools(sb.Paths, sb.Host.Guard, sb.Host.Database, null, source).Single();
         var result = await tool.Handler(Args([url], ["new.bin"]),
             new ToolExecutionContext(sb.Host.Database.ActiveSessionId), default);
-        Assert.Equal("file_reference_required", result.ErrorCode);
+        Assert.Contains(result.ErrorCode, new[] { "file_reference_invalid_url", "file_reference_host_denied" });
+        Assert.Equal(0, source.Calls);
+    }
+
+    [Theory]
+    [InlineData("https://files.oaiusercontent.com/a")]
+    [InlineData("https://cdn.files.oaiusercontent.com/a")]
+    [InlineData("https://files.openai.com/a")]
+    [InlineData("https://oaisdmntprkoreacentral.blob.core.windows.net/a")]
+    [InlineData("https://oaidalleapiprodscus.blob.core.windows.net/a")]
+    public async Task KnownFileHostsAreAccepted(string url)
+    {
+        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        using var source = new FixtureSource(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent([1, 2, 3])
+        });
+        var tool = EditingTools.CloudArtifactTools(sb.Paths, sb.Host.Guard, sb.Host.Database, null, source).Single();
+        var result = await tool.Handler(Args([url], ["new.bin"]),
+            new ToolExecutionContext(sb.Host.Database.ActiveSessionId), default);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(1, source.Calls);
+    }
+
+    [Fact]
+    public async Task ReferenceErrorsDistinguishMissingResolutionAndUnsafeHostsWithoutSecrets()
+    {
+        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        using var source = new FixtureSource(_ => throw new InvalidOperationException("Network should not be reached."));
+        var tool = EditingTools.CloudArtifactTools(sb.Paths, sb.Host.Guard, sb.Host.Database, null, source).Single();
+        var ctx = new ToolExecutionContext(sb.Host.Database.ActiveSessionId);
+        var args = Args(["https://files.oaiusercontent.com/a"], ["new.bin"]);
+        args["files"] = new JsonArray("file_fixture");
+        Assert.Equal("file_reference_not_resolved", (await tool.Handler(args, ctx, default)).ErrorCode);
+        args["files"] = new JsonArray(new JsonObject { ["file_id"] = "file_fixture" });
+        Assert.Equal("file_reference_missing_url", (await tool.Handler(args, ctx, default)).ErrorCode);
+        args["files"] = new JsonArray(new JsonObject { ["download_url"] = "https://files.oaiusercontent.com/a" });
+        Assert.Equal("file_reference_missing_id", (await tool.Handler(args, ctx, default)).ErrorCode);
+        var denied = await tool.Handler(Args(["https://unrelated.blob.core.windows.net/a?sig=secret"], ["new.bin"]), ctx, default);
+        Assert.Equal("file_reference_host_denied", denied.ErrorCode);
+        Assert.DoesNotContain("sig=secret", denied.Summary);
+        Assert.Contains("unrelated.blob.core.windows.net", denied.Summary);
         Assert.Equal(0, source.Calls);
     }
 
