@@ -10,6 +10,16 @@ RAMCA now separates **transfer** (bytes arriving from another environment), **pr
 - If the asset already exists inside the workspace, use `artifact_recovery` when preserving important temporary output. It does not import cloud attachments.
 - OpenAI-generated files are not automatically accessible to RAMCA. A ChatGPT client must have both byte access and an authorized transport. Some hosted execution environments prohibit outbound HTTP; a local server change cannot change those restrictions. The owner-selected import remains available in that case.
 
+## ChatGPT-native file reference import
+
+Preferred when ChatGPT supplies a file reference: call `artifact_import` directly with `files` (1–10 selected file objects) and `paths` (matching explicit new workspace-relative filenames). The MCP descriptor advertises `_meta["openai/fileParams"] = ["files"]` and the documented file-object schema. ChatGPT's host, not the model, is responsible for providing an authorized temporary download URL and file ID. Do not invent a URL or use an opaque file ID as if it were a downloadable file.
+
+RAMCA accepts HTTPS URLs from the documented file service `files.oaiusercontent.com` only, with no redirects, cookies, or arbitrary hosts. It streams bytes to bounded staging, computes SHA-256 during download, checks the destination again, and publishes through the existing edit journal. All source downloads must succeed before any file is published. Publication is per-file, not an all-or-nothing batch; failures return completed receipts, and no existing file is overwritten. No archives are unpacked or executed. Signed URLs are never included in receipts or network-error messages. Use fresh references when a URL expires. Do not place signed references in persistent workflow/job arguments.
+
+Limits: 10 files per call, 256 MiB per file, 512 MiB total, one active cloud-import batch, three-minute download deadline. The workspace mutation gate remains held for that batch. The implementation uses one bounded streaming buffer; model context contains file references and receipts, not encoded bytes.
+
+Official contract: [OpenAI plugin file inputs](https://developers.openai.com/plugins/reference#define-file-inputs). Native selection of a generated artifact depends on the host's supported file sources and actual connector configuration. Refresh the connector after installing. The server-side implementation and schema can be tested locally; actual hosted generated-file delivery still requires live acceptance. The desktop import remains the fallback if the host cannot supply a compatible reference.
+
 ## Automated client
 
 The repository includes `scripts/ramca-transfer.py`, a Python 3 standard-library client. Run it in the environment containing the source file, **if** that environment is permitted to reach RAMCA. Python is optional; the server and desktop do not depend on it.
@@ -62,7 +72,7 @@ Raw bytes are converted inside the host to the shared bounded handler input. Bot
 - Staging is in portable host data, not Unity Temp or project assets. A destination is invisible until the full checksum verifies. The edit journal records published bytes and undo preimage, not all chunk data.
 - Pending transfers are scoped to workspace, destination and initiating identity/session. Named agents must have their current identity and edit capability; a solo invitation is bound to the same invitation lifetime. Direct clients share the default local session as before. Resume after reconnect depends on retaining the relevant identity/session and manifest. No automatic replay after ambiguous publication; inspect status and journal.
 - Path escapes, Git internals, denied paths, disabled writes, task scopes, candidate constraints and revocations retain their existing restrictions. Exact destination hashes prevent routine stale overwrites. Existing host and filesystem concurrency boundaries still apply.
-- No arbitrary remote URL pull, credential extraction, third-party relay, browser automation, automatic execution or archive extraction.
+- No arbitrary remote URL pull, credential extraction, third-party relay, browser automation, automatic execution or archive extraction. The native file-reference importer accepts only the explicitly allowlisted OpenAI file service.
 
 ## Verification — 9 December 2026
 

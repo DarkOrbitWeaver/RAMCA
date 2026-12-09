@@ -107,6 +107,7 @@ public sealed class WorkbenchHost : IAsyncDisposable
             Registry.RegisterRange(EditingTools.Create(Paths, Config, Guard, Database, CodeIntel.InvalidateFile));
             Registry.RegisterRange(EditingTools.ArtifactTools(Paths, Guard, Database, CodeIntel.InvalidateFile));
             Registry.RegisterRange(EditingTools.TransferTools(Paths, Guard, Database, CodeIntel.InvalidateFile));
+            Registry.RegisterRange(EditingTools.CloudArtifactTools(Paths, Guard, Database, CodeIntel.InvalidateFile));
             Registry.RegisterRange(ContextReadTools.Create(Guard, Config));
             Registry.RegisterRange(ProjectContextTools.Create(Guard, Registry, Database));
             Registry.RegisterRange(BuildGitCommandTools.Create(Paths, Config, Guard, Database, Logs, Runner, ProcessSupervisor));

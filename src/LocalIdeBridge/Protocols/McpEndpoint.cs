@@ -108,7 +108,7 @@ public sealed class McpServer
             if (board && !advertiseBoard) continue;
             if (string.Equals(profile, "compact", StringComparison.OrdinalIgnoreCase) &&
                 !board && !DiscoveryTools.IsCompactTool(t.Name)) continue;
-            toolsArr.Add(new JsonObject
+            var descriptor = new JsonObject
             {
                 ["name"] = t.Name,
                 ["description"] = t.Description,
@@ -122,9 +122,12 @@ public sealed class McpServer
                     // to be non-destructive merely because it has an undo path.
                     ["destructiveHint"] = !t.IsReadOnly,
                     ["openWorldHint"] = t.Category is "execution" or "build" or "test" or "git" or "jobs" ||
-                        t.Name == "board_work"
+                        t.Name is "board_work" or "artifact_import"
                 }
-            });
+            };
+            if (t.Name == "artifact_import")
+                descriptor["_meta"] = new JsonObject { ["openai/fileParams"] = new JsonArray("files") };
+            toolsArr.Add(descriptor);
         }
         return toolsArr;
     }

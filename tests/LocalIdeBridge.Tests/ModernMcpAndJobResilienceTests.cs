@@ -182,8 +182,14 @@ public sealed class ModernMcpAndJobResilienceTests
         using var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var tools = JsonNode.Parse(await response.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray();
-        Assert.Equal(28, tools.Count);
-        foreach (var name in new[] { "run_command", "read_file", "read_log", "job_cancel", "create_file", "symbol_search", "git_commit", "artifact_upload", "artifact_read" })
+        Assert.Equal(29, tools.Count);
+        var import = Assert.Single(tools, t => t?["name"]?.GetValue<string>() == "artifact_import")!;
+        Assert.Equal("files", import["_meta"]!["openai/fileParams"]![0]!.GetValue<string>());
+        var fileSchema = import["inputSchema"]!["properties"]!["files"]!["items"]!;
+        Assert.Equal(new[] { "download_url", "file_id" }, fileSchema["required"]!.AsArray().Select(v => v!.GetValue<string>()));
+        Assert.Equal(4, fileSchema["properties"]!.AsObject().Count);
+        Assert.True(import["annotations"]!["openWorldHint"]!.GetValue<bool>());
+        foreach (var name in new[] { "run_command", "read_file", "read_log", "job_cancel", "create_file", "symbol_search", "git_commit", "artifact_upload", "artifact_read", "artifact_import" })
             Assert.Contains(tools, t => t?["name"]?.GetValue<string>() == name);
         Assert.DoesNotContain(tools, t => t?["name"]?.GetValue<string>() == "inspect_type");
         var schema = await sb.Host.Registry.InvokeAsync("tool_discover", new JsonObject { ["query"] = "inspect_type" });
