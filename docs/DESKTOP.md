@@ -38,7 +38,7 @@ The timeline and inspection controls reuse the same underlying database and veri
 
 ### Contextual tools
 
-- **Changes / review:** exact before/after comparison when available, otherwise labeled before-versus-current preview; bounded diff pages, split mode, hash-checked undo with confirmation, private candidate review and integration gates.
+- **Changes / review:** exact before/after comparison when available, otherwise labeled before-versus-current preview; bounded diff pages, split mode, hash-checked undo with confirmation, private candidate review and integration gates. Artifact imports/uploads show recorded file details and before/after hashes instead of requesting a text diff; other unavailable comparisons also hide diff controls. File undo remains hash-checked.
 - **History:** detailed calls, jobs, failures, sessions and checkpoints. Retained logs load on selection. Running jobs can be canceled. Direct-call log locators remain bounded in memory and are not restored on restart; job log references are durable.
 - **Console:** supervised commands, history, presets, stop, clear visible output and full retained logs.
 - **Team / tasks / messages:** existing durable board state, claim/role controls, private instructions and acknowledgments; reachable without a permanent navigation page.

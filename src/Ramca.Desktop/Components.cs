@@ -180,8 +180,11 @@ internal static class Fmt
         }
     }
 
+    internal static bool IsArtifactEdit(string op) => op is "artifact_import" or "artifact_upload";
+
     internal static (string Verb, string Icon, Tone Tone) EditOperation(string op)
     {
+        if (IsArtifactEdit(op)) return ("imported", "file-plus", Tone.Success);
         string lower = op.ToLowerInvariant();
         if (lower.Contains("rename")) return ("renamed", "rename", Tone.Info);
         if (lower.Contains("delete")) return ("deleted", "file-minus", Tone.Danger);

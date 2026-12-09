@@ -69,7 +69,9 @@ internal static class DesktopSmoke
                 await form.SmokeImportArtifact(localAsset,"Imports/fixture.bin");
                 Require(File.ReadAllBytes(Path.Combine(ws,"Imports/fixture.bin")).SequenceEqual(localBytes),"Owner-selected binary import");
                 Require(h.Database.ListRecentEdits(limit:10).Any(e=>e.Operation=="artifact_upload"),"Import is journaled");
-                passed.Add("Owner-selected binary import verified through the desktop transfer path.");
+                await form.SmokeRefreshSnapshot();
+                await form.SmokeInspectArtifact(h.Database.ListRecentEdits(limit:10).First(e=>e.Operation=="artifact_upload").EditId);
+                passed.Add("Owner-selected binary import and file details (without text diff controls) verified.");
                 var url=await h.Universal.StartLocalAsync(default);
                 var (_,key)=h.Universal.Issue("Fixture",collaborative:true);
                 var (_,key2)=h.Universal.Issue("Fixture",collaborative:true);

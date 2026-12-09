@@ -440,7 +440,7 @@ internal sealed partial class MainWindow
             {
                 0=>new CellStyle(Icon:op.Icon,IconTone:e.Reverted?Tone.Muted:op.Tone,Tone:e.Reverted?Tone.Muted:null),
                 1=>new CellStyle(Avatar:true,AvatarId:e.SessionId),
-                2=>e.Reverted?new CellStyle(Tone:Tone.Muted,Pill:true):new CellStyle(Diff:true),
+                2=>e.Reverted?new CellStyle(Tone:Tone.Muted,Pill:true):Fmt.IsArtifactEdit(e.Operation)?new CellStyle(Tone:Tone.Info):new CellStyle(Diff:true),
                 _=>new CellStyle(Tone:Tone.Muted)
             };
         };
@@ -469,6 +469,7 @@ internal sealed partial class MainWindow
     private string EditChangeLabel(EditJournalRecord edit)
     {
         if(edit.Reverted)return "Reverted";
+        if(Fmt.IsArtifactEdit(edit.Operation))return edit.ExistedBefore?"Replaced":"Imported";
         return verifiedEditCounts.TryGetValue(edit.EditId,out var count)
             ? $"+{count.Added}  −{count.Removed}"
             : edit.Operation switch { "create_file" or "patch_create" => "Created",
@@ -519,13 +520,18 @@ internal sealed partial class MainWindow
                 if(version!=editPreviewVersion)continue;
                 var edit=editList?.Current;
                 if(edit is null||!Same(edit.Workspace,snapshot.Workspace))return;
+                if(Fmt.IsArtifactEdit(edit.Operation))
+                {
+                    ShowEditFileDetails(edit, "File transfer. Original bytes recorded without a text comparison.");
+                    return;
+                }
                 var result=await Invoke(edit.Workspace,"inspect_diff",new JsonObject{["editId"]=edit.EditId,["maxChars"]=24000});
                 if(version!=editPreviewVersion)continue;
                 if(closing)return;
                 var d=Data(result);
                 if(d?["diffAvailable"]?.GetValue<bool>()!=true)
                 {
-                    editDiff!.Clear(d?["note"]?.ToString()??"Text diff unavailable.");
+                    ShowEditFileDetails(edit,d?["note"]?.ToString()??"Text comparison not available.");
                     return;
                 }
                 bool exact=d?["exact"]?.GetValue<bool>()==true;
@@ -551,6 +557,13 @@ internal sealed partial class MainWindow
             }
         }
     }
+    private void ShowEditFileDetails(EditJournalRecord edit,string note)
+    {
+        var operation=Fmt.IsArtifactEdit(edit.Operation)?(edit.ExistedBefore?"Replaced":"Imported"):Fmt.EditOperation(edit.Operation).Verb;
+        var message=$"{edit.RelativePath}\n\n{operation}  ·  {(edit.Reverted?"Reverted":"Recorded edit")}\n\n{note}\n\nBefore (recorded SHA-256):\n{edit.BeforeSha256}\n\nAfter (recorded SHA-256):\n{edit.AfterSha256}";
+        editDiff!.Clear(message,"File details");
+    }
+
     private void UpdateEditActions()
     {
         if(undoButton is null||reviewEditButton is null)return;
@@ -596,7 +609,8 @@ internal sealed partial class MainWindow
         intro.AutoSize=false;intro.Dock=DockStyle.Fill;
         rows.Controls.Add(intro,0,0);
         var preview=new DiffPane("");
-        preview.ShowDiff(patch,path+"  ·  Undo preview","Verified current and restored hashes. The file is checked again before applying.");
+        if(string.IsNullOrWhiteSpace(patch))preview.Clear("Current SHA-256:\n"+currentHash+"\n\nRestore SHA-256:\n"+restoredHash+"\n\nThe file is checked again before applying.","File undo preview");
+        else preview.ShowDiff(patch,path+"  ·  Undo preview","Verified current and restored hashes. The file is checked again before applying.");
         Theme.Tip(intro,"Current: "+currentHash+"\nRestore: "+restoredHash);
         rows.Controls.Add(preview,0,1);
         var actions=Theme.Flow();actions.FlowDirection=FlowDirection.RightToLeft;actions.Dock=DockStyle.Fill;
@@ -605,6 +619,17 @@ internal sealed partial class MainWindow
         actions.Controls.Add(yes);actions.Controls.Add(no);rows.Controls.Add(actions,0,2);
         form.Controls.Add(rows);form.CancelButton=no;form.Shown+=(_,_)=>no.Focus();
         return form.ShowDialog(this)==DialogResult.OK;
+    }
+
+    internal async Task SmokeInspectArtifact(string id)
+    {
+        Navigate("Changes");
+        var index=editList!.Rows.ToList().FindIndex(e=>e.EditId==id);
+        if(index<0)throw new InvalidOperationException("Artifact journal edit missing.");
+        editList.SelectedIndices.Clear();editList.SelectedIndices.Add(index);
+        if(editPreviewTask is not null)await editPreviewTask;
+        if(editDiff?.ShowsFileDetails!=true||undoButton!.Blocked)
+            throw new InvalidOperationException("Artifact details or undo action unavailable.");
     }
 
     internal async Task SmokeInspectAndUndo(string id)
@@ -802,6 +827,8 @@ internal sealed class DiffPane : UserControl
     private const int PageLines = 400;
     private bool sideBySide, syncingScroll;
     internal bool HasDiff => diff.Length > 0;
+    internal bool ShowsFileDetails => !HasDiff && title.Text == "File details" &&
+        layout.RowStyles[2].Height == 0 && unified.Text.Contains("After (recorded SHA-256):");
 
     internal DiffPane(string initial)
     {
@@ -884,15 +911,21 @@ internal sealed class DiffPane : UserControl
         layout.RowStyles[1].Height = string.IsNullOrWhiteSpace(message) ? 0 : Theme.Dpi(34);
     }
 
-    internal void Clear(string message)
+    internal void Clear(string message, string label = "Details")
     {
         diff = "";
         unifiedLines.Clear();
         splitLines.Clear();
         hunkStarts.Clear();
         page = selectedHunk = 0;
-        title.Text = "Diff";
+        title.Text = label;
+        Theme.Tip(title, label);
         SetNotice(null);
+        layout.RowStyles[2].Height = 0;
+        split.Visible = false;
+        unified.Visible = true;
+        unified.BringToFront();
+        unified.WordWrap = true;
         unified.Text = message;
         before.Text = message;
         after.Clear();
@@ -904,6 +937,11 @@ internal sealed class DiffPane : UserControl
         diff = text.Length > 524288 ? text[..524288] + "\n[display limit reached]" : text;
         title.Text = label;
         Theme.Tip(title, label);
+        layout.RowStyles[2].Height = Theme.Dpi(42);
+        unified.WordWrap = false;
+        split.Visible = sideBySide;
+        unified.Visible = !sideBySide;
+        if (sideBySide) split.BringToFront(); else unified.BringToFront();
         bool truncated = diff.Contains("[diff preview truncated]", StringComparison.Ordinal) ||
             diff.Contains("[display limit reached]", StringComparison.Ordinal);
         SetNotice(truncated ? (string.IsNullOrEmpty(note) ? "" : note + "  ") + "Preview truncated; the raw diff is also limited." : note);
