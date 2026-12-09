@@ -43,6 +43,61 @@ public sealed class ModernMcpAndJobResilienceTests
         return request;
     }
 
+    [Theory]
+    [InlineData("auto")]
+    [InlineData("text")]
+    [InlineData("structured")]
+    public async Task NativeImagePreviewContainsPixelsOnlyInMcpImageBlock(string mode)
+    {
+        await using var sb = await TestSandbox.CreateAsync(cfg => cfg.Integrations.McpResultMode = mode);
+        using var client = sb.CreateClient();
+        const string fixture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jUukAAAAASUVORK5CYII=";
+        var bytes = Convert.FromBase64String(fixture);
+        File.WriteAllBytes(Path.Combine(sb.WorkspaceDir, "preview.png"), bytes);
+        using var request = Post(Request("tools/call", new JsonObject
+        {
+            ["name"] = "artifact_read",
+            ["arguments"] = new JsonObject { ["path"] = "preview.png", ["action"] = "image" }
+        }), routeName: "artifact_read");
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = JsonNode.Parse(await response.Content.ReadAsStringAsync())!["result"]!;
+        Assert.False(result["isError"]!.GetValue<bool>());
+        var content = result["content"]!.AsArray();
+        var image = Assert.Single(content, c => c!["type"]!.GetValue<string>() == "image")!;
+        Assert.Equal("image/png", image["mimeType"]!.GetValue<string>());
+        Assert.Equal(bytes, Convert.FromBase64String(image["data"]!.GetValue<string>()));
+        Assert.DoesNotContain(fixture, Assert.Single(content, c => c!["type"]!.GetValue<string>() == "text")!.ToJsonString());
+        if (mode != "text")
+        {
+            Assert.DoesNotContain(fixture, result["structuredContent"]!.ToJsonString());
+            Assert.Equal(1, result["structuredContent"]!["data"]!["width"]!.GetValue<int>());
+        }
+        using var raw = new HttpRequestMessage(HttpMethod.Post, "api/v1/tools/artifact_read/invoke")
+        {
+            Content = TestSandbox.JsonBody(new { path = "preview.png", action = "image" })
+        };
+        raw.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("image/png"));
+        using var downloaded = await client.SendAsync(raw);
+        Assert.Equal("image/png", downloaded.Content.Headers.ContentType!.MediaType);
+        Assert.Equal(bytes, await downloaded.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task NativeImagePreviewRejectsOversizeHeadersAndNonImages()
+    {
+        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jUukAAAAASUVORK5CYII=");
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(16, 4), 50000);
+        File.WriteAllBytes(Path.Combine(sb.WorkspaceDir, "large.png"), bytes);
+        File.WriteAllBytes(Path.Combine(sb.WorkspaceDir, "fake.png"), new byte[64]);
+        async Task<string?> Error(string path) => (await sb.Host.Registry.InvokeAsync("artifact_read",
+            new JsonObject { ["path"] = path, ["action"] = "image" })).ErrorCode;
+        Assert.Equal("image_dimensions", await Error("large.png"));
+        Assert.Equal("unsupported_image", await Error("fake.png"));
+        Assert.Equal("workspace_violation", await Error("../private.png"));
+    }
+
     [Fact]
     public async Task ModernDiscoverWithoutInitialize_AdvertisesCapabilities()
     {

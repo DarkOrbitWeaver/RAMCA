@@ -43,16 +43,16 @@ public static partial class EditingTools
             });
 
         yield return new ToolDefinition("artifact_read", "editing",
-            "Inspect binary file size and SHA-256, or read a bounded byte chunk. Use HTTP Accept: application/octet-stream for raw chunks.",
+            "Inspect binary metadata, read byte chunks, or view PNG/JPEG natively (action=image). Raw HTTP supports binary responses.",
             true, true, "None. Does not execute or unpack files.",
             [
                 new("path", "string", "File inside trusted workspace.", Required: true),
-                new("action", "string", "info or chunk.", Default: "info", EnumValues: ["info", "chunk"]),
+                new("action", "string", "info, chunk or native image preview (PNG/JPEG, max 4 MiB).", Default: "info", EnumValues: ["info", "chunk", "image"]),
                 new("offset", "integer", "Starting byte offset.", Default: 0),
                 new("count", "integer", "Maximum bytes, up to 1 MiB.", Default: 65536),
                 new("version", "string", "Version returned by info, required for chunk.")
             ],
-            (args, _, ct) => Task.FromResult(ReadArtifact(args, guard, ct)));
+            (args, _, ct) => Task.FromResult(args.OptionalString("action", "info") == "image" ? ReadImage(args, guard, ct) : ReadArtifact(args, guard, ct)));
 
         ToolResult Upload(JsonObject args, ToolExecutionContext ctx, CancellationToken ct)
         {

@@ -41,6 +41,12 @@ A completed receipt identifies the historical edit; it is not proof nobody subse
 
 `artifact_read(action: "info", path)` returns byte count, SHA-256 and a file version token. `artifact_read(action: "chunk", path, version, offset, count)` returns bounded Base64, chunk SHA-256, offset and size. The version token detects ordinary length/last-write changes; the full checksum is required for end-to-end content integrity. The reader does not follow paths outside the authorized workspace.
 
+## Native visual inspection
+
+Use `artifact_read(action: "image", path: "Docs/Recovery/screenshot.png")` as a direct MCP call to inspect an actual screenshot, icon or texture. The returned MCP image content contains the original PNG/JPEG bytes; text and structured JSON contain only path, MIME type, dimensions, byte count and SHA-256. No Base64 is duplicated in model-visible text. Client support for native MCP image blocks is required. Do not wrap image previews in jobs, workflows, or operation-result replay, which retain JSON metadata rather than image payloads.
+
+Limits: PNG/JPEG, at most 4 MiB, 4096 pixels per side and 12 megapixels. The host checks the file header and bounds rather than decoding or rendering untrusted images. For larger or unsupported formats, export a bounded PNG/JPEG preview using the project's authoring tools. This does not alter the original file. HTTP callers can request the actual preview bytes with Accept: image/png, image/jpeg (matching format), or application/octet-stream.
+
 ## Raw HTTP
 
 Use existing authenticated routes, with the same bearer authentication and workspace/candidate headers as other requests. Begin/status/finish/abort and read-info remain ordinary JSON requests.
@@ -61,3 +67,5 @@ Raw bytes are converted inside the host to the shared bounded handler input. Bot
 ## Verification — 9 December 2026
 
 Windows warning-as-error core and desktop builds passed. Full suite: 187 passed, 0 failed, 2 environment-dependent skips. New tests cover binary round-trip over authenticated raw HTTP (2 MiB + 39 bytes), resumable offsets, identical-chunk retry, conflicting chunks, corrupt hashes, stale/verified overwrite and undo, forbidden paths and disabled writes, separate invitation ownership and revocation. The isolated desktop smoke passed owner-selected file import through the actual transfer handler as well as existing UI and approval checks. Both Windows x64 executables staged without replacing the running host. The optional Python helper was not executed end-to-end on a source-side runtime; no real hosted ChatGPT image was transferred. Refresh the actual connector after installing before claiming end-to-end compatibility.
+
+Visual inspection follow-up: native MCP PNG image response and raw HTTP output verified in auto, text and structured result modes; text/structured metadata never duplicate image bytes. Oversized dimensions, non-image input and workspace escapes are rejected. Full suite after visual changes: 191 passed, 0 failed, 2 environment-dependent skips; desktop smoke and both Windows x64 release builds passed. Actual hosted ChatGPT image response rendering and cloud file delivery remain client acceptance checks.

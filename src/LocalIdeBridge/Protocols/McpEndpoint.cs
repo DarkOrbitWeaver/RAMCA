@@ -750,6 +750,12 @@ public sealed class McpServer
                     },
                     ["isError"] = !res.Success
                 };
+                if (res.Success && res.Data is EditingTools.ArtifactImage preview)
+                    callResult["content"]!.AsArray().Add(new JsonObject
+                    {
+                        ["type"] = "image", ["mimeType"] = preview.MimeType,
+                        ["data"] = Convert.ToBase64String(preview.Bytes)
+                    });
                 if (!textOnly)
                     callResult["structuredContent"] = structuredNode;
                 return (MakeResult(idNode, callResult), null, DefaultProtocolVersion);

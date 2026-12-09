@@ -41,10 +41,15 @@ internal static class ArtifactTransport
 
     internal static IResult? RawDownload(string toolName, HttpContext context, ToolResult result)
     {
-        if (!toolName.Equals("artifact_read", StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(context.Request.Headers.Accept.ToString(), "application/octet-stream", StringComparison.OrdinalIgnoreCase) ||
-            !result.Success || result.Data is not EditingTools.ArtifactChunk chunk)
-            return null;
+        if (!toolName.Equals("artifact_read", StringComparison.OrdinalIgnoreCase) || !result.Success) return null;
+        var accept = context.Request.Headers.Accept.ToString();
+        if (result.Data is EditingTools.ArtifactImage preview &&
+            (string.Equals(accept, preview.MimeType, StringComparison.OrdinalIgnoreCase) || string.Equals(accept, "application/octet-stream", StringComparison.OrdinalIgnoreCase)))
+        {
+            context.Response.Headers["X-RAMCA-File-Sha256"] = preview.Sha256;
+            return Results.Bytes(preview.Bytes, preview.MimeType);
+        }
+        if (!string.Equals(accept, "application/octet-stream", StringComparison.OrdinalIgnoreCase) || result.Data is not EditingTools.ArtifactChunk chunk) return null;
         context.Response.Headers["X-RAMCA-Chunk-Sha256"] = chunk.ChunkSha256;
         context.Response.Headers["X-RAMCA-File-Size"] = chunk.SizeBytes.ToString(CultureInfo.InvariantCulture);
         context.Response.Headers["X-RAMCA-Offset"] = chunk.Offset.ToString(CultureInfo.InvariantCulture);
