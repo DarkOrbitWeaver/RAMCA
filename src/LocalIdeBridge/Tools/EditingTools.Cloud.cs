@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using LocalIdeBridge.Core;
@@ -22,22 +23,68 @@ public static partial class EditingTools
         ["additionalProperties"] = false
     };
 
-    // File inputs can use different OpenAI content delivery hosts. Azure storage
-    // is multi-tenant: only explicitly known accounts, never the whole suffix.
+    // File providers can change regions or CDN hosts without a RAMCA release.
+    // Validate the actual connected address, not a hardcoded provider name.
     internal static bool IsCloudFileUrl(string value, out Uri? uri) =>
         Uri.TryCreate(value, UriKind.Absolute, out uri) &&
         uri.Scheme == Uri.UriSchemeHttps && uri.Port == 443 &&
         uri.HostNameType == UriHostNameType.Dns &&
-        IsCloudFileHost(uri.IdnHost) &&
+        uri.IdnHost.Contains('.') &&
+        !uri.IdnHost.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) &&
+        !uri.IdnHost.EndsWith(".local", StringComparison.OrdinalIgnoreCase) &&
         uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 && value.Length <= 16384;
 
-    private static bool IsCloudFileHost(string host) =>
-        host.Equals("oaiusercontent.com", StringComparison.OrdinalIgnoreCase) ||
-        host.EndsWith(".oaiusercontent.com", StringComparison.OrdinalIgnoreCase) ||
-        host.Equals("files.openai.com", StringComparison.OrdinalIgnoreCase) ||
-        host.Equals("oaisdmntprkoreacentral.blob.core.windows.net", StringComparison.OrdinalIgnoreCase) ||
-        host.Equals("oaisdmntprdenmarkeast.blob.core.windows.net", StringComparison.OrdinalIgnoreCase) ||
-        host.Equals("oaidalleapiprodscus.blob.core.windows.net", StringComparison.OrdinalIgnoreCase);
+    // Reject local, shared, reserved, documentation and transition addresses.
+    // Restrict IPv6 to global unicast and exclude special-purpose allocations.
+    internal static bool IsPublicFileAddress(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        var b = address.GetAddressBytes();
+        if (address.AddressFamily == AddressFamily.InterNetwork)
+            return b[0] is not (0 or 10 or 127) && b[0] < 224 &&
+                !(b[0] == 100 && b[1] >= 64 && b[1] <= 127) &&
+                !(b[0] == 169 && b[1] == 254) &&
+                !(b[0] == 172 && b[1] >= 16 && b[1] <= 31) &&
+                !(b[0] == 192 && (b[1] == 168 || b[1] == 0 && b[2] is 0 or 2 || b[1] == 88 && b[2] == 99)) &&
+                !(b[0] == 198 && (b[1] is 18 or 19 || b[1] == 51 && b[2] == 100)) &&
+                !(b[0] == 203 && b[1] == 0 && b[2] == 113);
+        return address.AddressFamily == AddressFamily.InterNetworkV6 &&
+            (b[0] & 0xe0) == 0x20 &&
+            !(b[0] == 0x20 && b[1] == 0x01 && (b[2] < 2 || b[2] == 0x0d && b[3] == 0xb8)) &&
+            !(b[0] == 0x20 && b[1] == 0x02) &&
+            !(b[0] == 0x3f && b[1] == 0xff && (b[2] & 0xf0) == 0);
+    }
+
+    private sealed class NonPublicFileAddressException : IOException;
+
+    // Connect directly to a checked DNS result; never resolve the name a second
+    // time at connect (DNS rebinding). HttpClient retains normal TLS validation.
+    private static async ValueTask<Stream> ConnectPublicFileAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+    {
+        var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, ct);
+        if (addresses.Length == 0 || addresses.Any(a => !IsPublicFileAddress(a)))
+            throw new NonPublicFileAddressException();
+        foreach (var address in addresses)
+        {
+            ct.ThrowIfCancellationRequested();
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), ct);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (SocketException) { socket.Dispose(); }
+            catch { socket.Dispose(); throw; }
+        }
+        throw new IOException("Unable to connect to public file server.");
+    }
+
+    private static bool IsNonPublicFileError(Exception ex)
+    {
+        for (Exception? current = ex; current is not null; current = current.InnerException)
+            if (current is NonPublicFileAddressException) return true;
+        return false;
+    }
 
     // Never log signed URLs, paths, query strings, IDs, or arbitrary object fields.
     private static ToolResult? ValidateCloudReference(JsonNode? reference, int index, out Uri? uri)
@@ -53,14 +100,7 @@ public static partial class EditingTools
             string.IsNullOrWhiteSpace(url))
             return ToolResult.Fail("file_reference_missing_url", $"File {index}: host file object has no usable download_url. Obtain a fresh authorized reference.");
         if (!IsCloudFileUrl(url, out uri))
-        {
-            if (uri is null || uri.Scheme != Uri.UriSchemeHttps || uri.Port != 443 ||
-                uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 || url.Length > 16384 ||
-                uri.HostNameType != UriHostNameType.Dns)
-                return ToolResult.Fail("file_reference_invalid_url", $"File {index}: invalid HTTPS file URL format.");
-            return ToolResult.Fail("file_reference_host_denied",
-                $"File {index}: file download host is not allowlisted: {uri.IdnHost}. No download attempted.");
-        }
+            return ToolResult.Fail("file_reference_invalid_url", $"File {index}: expected a public HTTPS file URL on port 443.");
         return null;
     }
 
@@ -108,7 +148,7 @@ public static partial class EditingTools
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     timeout.CancelAfter(TimeSpan.FromMinutes(3));
                     using var client = testHandler is null
-                        ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, ConnectTimeout = TimeSpan.FromSeconds(15) })
+                        ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(15), ConnectCallback = ConnectPublicFileAsync })
                         : new HttpClient(testHandler, disposeHandler: false);
                     client.Timeout = Timeout.InfiniteTimeSpan;
                     long total = 0;
@@ -169,6 +209,10 @@ public static partial class EditingTools
                         try { onFileMutated?.Invoke(target); } catch { }
                     }
                     return ToolResult.Ok($"Imported {published.Count} checksum-verified file(s).", new { files = published, totalBytes = total });
+                }
+                catch (HttpRequestException ex) when (IsNonPublicFileError(ex))
+                {
+                    return ToolResult.Fail("file_reference_private_network", "File host resolves to a non-public network address. No download attempted.");
                 }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException)
                 {

@@ -85,7 +85,8 @@ public sealed class CloudArtifactImportTests
 
     [Theory]
     [InlineData("http://files.oaiusercontent.com/file")]
-    [InlineData("https://files.oaiusercontent.com.evil.example/file")]
+    [InlineData("https://localhost/file")]
+    [InlineData("https://server.local/file")]
     [InlineData("https://files.oaiusercontent.com@127.0.0.1/file")]
     [InlineData("https://files.oaiusercontent.com:444/file")]
     [InlineData("https://127.0.0.1/file")]
@@ -96,7 +97,7 @@ public sealed class CloudArtifactImportTests
         var tool = EditingTools.CloudArtifactTools(sb.Paths, sb.Host.Guard, sb.Host.Database, null, source).Single();
         var result = await tool.Handler(Args([url], ["new.bin"]),
             new ToolExecutionContext(sb.Host.Database.ActiveSessionId), default);
-        Assert.Contains(result.ErrorCode, new[] { "file_reference_invalid_url", "file_reference_host_denied" });
+        Assert.Equal("file_reference_invalid_url", result.ErrorCode);
         Assert.Equal(0, source.Calls);
     }
 
@@ -107,7 +108,9 @@ public sealed class CloudArtifactImportTests
     [InlineData("https://oaisdmntprkoreacentral.blob.core.windows.net/a")]
     [InlineData("https://oaisdmntprdenmarkeast.blob.core.windows.net/a")]
     [InlineData("https://oaidalleapiprodscus.blob.core.windows.net/a")]
-    public async Task KnownFileHostsAreAccepted(string url)
+    [InlineData("https://new-region.blob.core.windows.net/a")]
+    [InlineData("https://other-cdn.example/a")]
+    public async Task ProviderIndependentFileHostsAreAccepted(string url)
     {
         await using var sb = await TestSandbox.CreateAsync(startListener: false);
         using var source = new FixtureSource(_ => new HttpResponseMessage(HttpStatusCode.OK)
@@ -135,11 +138,32 @@ public sealed class CloudArtifactImportTests
         Assert.Equal("file_reference_missing_url", (await tool.Handler(args, ctx, default)).ErrorCode);
         args["files"] = new JsonArray(new JsonObject { ["download_url"] = "https://files.oaiusercontent.com/a" });
         Assert.Equal("file_reference_missing_id", (await tool.Handler(args, ctx, default)).ErrorCode);
-        var denied = await tool.Handler(Args(["https://unrelated.blob.core.windows.net/a?sig=secret"], ["new.bin"]), ctx, default);
-        Assert.Equal("file_reference_host_denied", denied.ErrorCode);
+        var denied = await tool.Handler(Args(["http://unrelated.blob.core.windows.net/a?sig=secret"], ["new.bin"]), ctx, default);
+        Assert.Equal("file_reference_invalid_url", denied.ErrorCode);
         Assert.DoesNotContain("sig=secret", denied.Summary);
-        Assert.Contains("unrelated.blob.core.windows.net", denied.Summary);
+        Assert.DoesNotContain("unrelated.blob.core.windows.net", denied.Summary);
         Assert.Equal(0, source.Calls);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", false)]
+    [InlineData("10.0.0.1", false)]
+    [InlineData("172.16.0.1", false)]
+    [InlineData("192.168.1.1", false)]
+    [InlineData("169.254.169.254", false)]
+    [InlineData("100.64.0.1", false)]
+    [InlineData("::1", false)]
+    [InlineData("::ffff:127.0.0.1", false)]
+    [InlineData("fc00::1", false)]
+    [InlineData("fe80::1", false)]
+    [InlineData("2002:7f00:1::1", false)]
+    [InlineData("8.8.8.8", true)]
+    [InlineData("2606:4700:4700::1111", true)]
+    public void DestinationAddressPolicyRejectsNonPublicAddresses(string address, bool expected)
+    {
+        var method = typeof(EditingTools).GetMethod("IsPublicFileAddress",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        Assert.Equal(expected, (bool)method.Invoke(null, [IPAddress.Parse(address)])!);
     }
 
     [Fact]
