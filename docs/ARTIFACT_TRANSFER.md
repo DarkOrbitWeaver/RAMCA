@@ -55,9 +55,9 @@ A completed receipt identifies the historical edit; it is not proof nobody subse
 
 ## Native visual inspection
 
-Use `artifact_read(action: "image", path: "Docs/Recovery/screenshot.png")` as a direct MCP call to inspect an actual screenshot, icon or texture. The returned MCP image content contains the original PNG/JPEG bytes; text and structured JSON contain only path, MIME type, dimensions, byte count and SHA-256. No Base64 is duplicated in model-visible text. Client support for native MCP image blocks is required. Do not wrap image previews in jobs, workflows, or operation-result replay, which retain JSON metadata rather than image payloads.
+Use `artifact_read(action: "image", path: "Docs/Recovery/screenshot.png")` as a direct MCP call to inspect an actual screenshot, icon or texture. The returned MCP image content contains the original PNG, JPEG or still WebP bytes; text and structured JSON contain only path, MIME type, dimensions, byte count and SHA-256. No Base64 is duplicated in model-visible text. Client support for native MCP image blocks is required. Do not wrap image previews in jobs, workflows, or operation-result replay, which retain JSON metadata rather than image payloads.
 
-Limits: PNG/JPEG, at most 4 MiB, 4096 pixels per side and 12 megapixels. The host checks the file header and bounds rather than decoding or rendering untrusted images. For larger or unsupported formats, export a bounded PNG/JPEG preview using the project's authoring tools. This does not alter the original file. HTTP callers can request the actual preview bytes with Accept: image/png, image/jpeg (matching format), or application/octet-stream.
+Limits: PNG/JPEG/still WebP, at most 4 MiB, 4096 pixels per side and 12 megapixels. The host checks the file header and bounds rather than decoding or rendering untrusted images. For larger or unsupported formats, export a bounded PNG/JPEG preview using the project's authoring tools. This does not alter the original file. HTTP callers can request the actual preview bytes with Accept: image/png, image/jpeg, image/webp (matching format), or application/octet-stream.
 
 ## Raw HTTP
 

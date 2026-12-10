@@ -9,42 +9,15 @@ namespace LocalIdeBridge.Tools;
 
 public static class UnityPipelineTools
 {
-    private const int OutputLimit = 32_000;
     private const int ScriptByteLimit = 1_048_576;
-    private const string HubCliPath = "Packages/UnityTechnologies.UnityHub_2vrhnee42bhxm/LocalCache/Local/Unity/bin/unity.exe";
 
-    public static IEnumerable<ToolDefinition> Create(WorkspaceGuard guard, ProcessRunner runner, CredentialStore credentials)
-    {
-        return Create(guard, RunAsync, credentials.Redact);
+    public static IEnumerable<ToolDefinition> Create(WorkspaceGuard guard, ProcessRunner runner, CredentialStore credentials) =>
+        Create(guard, (workspace, args, timeout, ct) => runner.RunUnityPipelineAsync(args, workspace, timeout, ct),
+            credentials.Redact);
 
-        Task<CommandExecutionResult> RunAsync(string workspace, IReadOnlyList<string> args, int timeout, CancellationToken ct)
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                var hubCli = Path.Combine(appData, HubCliPath);
-                if (Path.IsPathFullyQualified(appData) && File.Exists(hubCli))
-                {
-                    // Hub may ship the CLI outside PATH. This fixed invocation inherits
-                    // the runner's existing shell and command policy; no executable override.
-                    var shell = runner.ResolvePreferredShell();
-                    var name = Path.GetFileNameWithoutExtension(shell);
-                    if (name.Equals("powershell", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals("pwsh", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var command = "& " + QuotePowerShell(hubCli) + " " +
-                            string.Join(' ', args.Select(QuotePowerShell)) + "; exit $LASTEXITCODE";
-                        return runner.RunAsync("unity", shell, runner.BuildShellArguments(shell, command), workspace,
-                            timeoutSeconds: timeout, ct: ct, stdoutCaptureLimit: OutputLimit);
-                    }
-                }
-            }
-
-            // Other installations use the ordinary approved-tool path and allowlist.
-            return runner.RunAsync("unity", "unity", args, workspace, timeoutSeconds: timeout, ct: ct,
-                stdoutCaptureLimit: OutputLimit);
-        }
-    }
+    internal static Task<CommandExecutionResult> RunCommandAsync(ProcessRunner runner, string workspace,
+        IReadOnlyList<string> args, int timeout, CancellationToken ct) =>
+        runner.RunUnityPipelineAsync([.. CommandArgs(workspace, timeout), .. args], workspace, timeout + 5, ct);
 
     public static IEnumerable<ToolDefinition> Create(WorkspaceGuard guard,
         Func<string, IReadOnlyList<string>, int, CancellationToken, Task<CommandExecutionResult>> run,
@@ -185,8 +158,6 @@ public static class UnityPipelineTools
         "command", "--project-path", workspace, "--caller", "plugin", "--skill", "unity-pipeline",
         "--json", "--no-banner", "--no-pager", "--non-interactive", "--timeout", timeout.ToString(CultureInfo.InvariantCulture)
     ];
-
-    private static string QuotePowerShell(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
 
     private static JsonElement? ParseResponse(CommandExecutionResult result, Func<string?, string> redact)
     {

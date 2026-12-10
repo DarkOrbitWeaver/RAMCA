@@ -44,20 +44,25 @@ public sealed class ModernMcpAndJobResilienceTests
     }
 
     [Theory]
-    [InlineData("auto")]
-    [InlineData("text")]
-    [InlineData("structured")]
-    public async Task NativeImagePreviewContainsPixelsOnlyInMcpImageBlock(string mode)
+    [InlineData("auto", "png")]
+    [InlineData("text", "png")]
+    [InlineData("structured", "png")]
+    [InlineData("auto", "webp")]
+    public async Task NativeImagePreviewContainsPixelsOnlyInMcpImageBlock(string mode, string format)
     {
         await using var sb = await TestSandbox.CreateAsync(cfg => cfg.Integrations.McpResultMode = mode);
         using var client = sb.CreateClient();
-        const string fixture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jUukAAAAASUVORK5CYII=";
+        var fixture = format == "webp"
+            ? "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA"
+            : "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jUukAAAAASUVORK5CYII=";
         var bytes = Convert.FromBase64String(fixture);
-        File.WriteAllBytes(Path.Combine(sb.WorkspaceDir, "preview.png"), bytes);
+        var path = "preview." + format;
+        var mime = "image/" + format;
+        File.WriteAllBytes(Path.Combine(sb.WorkspaceDir, path), bytes);
         using var request = Post(Request("tools/call", new JsonObject
         {
             ["name"] = "artifact_read",
-            ["arguments"] = new JsonObject { ["path"] = "preview.png", ["action"] = "image" }
+            ["arguments"] = new JsonObject { ["path"] = path, ["action"] = "image" }
         }), routeName: "artifact_read");
         using var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -65,7 +70,7 @@ public sealed class ModernMcpAndJobResilienceTests
         Assert.False(result["isError"]!.GetValue<bool>());
         var content = result["content"]!.AsArray();
         var image = Assert.Single(content, c => c!["type"]!.GetValue<string>() == "image")!;
-        Assert.Equal("image/png", image["mimeType"]!.GetValue<string>());
+        Assert.Equal(mime, image["mimeType"]!.GetValue<string>());
         Assert.Equal(bytes, Convert.FromBase64String(image["data"]!.GetValue<string>()));
         Assert.DoesNotContain(fixture, Assert.Single(content, c => c!["type"]!.GetValue<string>() == "text")!.ToJsonString());
         if (mode != "text")
@@ -75,11 +80,11 @@ public sealed class ModernMcpAndJobResilienceTests
         }
         using var raw = new HttpRequestMessage(HttpMethod.Post, "api/v1/tools/artifact_read/invoke")
         {
-            Content = TestSandbox.JsonBody(new { path = "preview.png", action = "image" })
+            Content = TestSandbox.JsonBody(new { path, action = "image" })
         };
-        raw.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("image/png"));
+        raw.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(mime));
         using var downloaded = await client.SendAsync(raw);
-        Assert.Equal("image/png", downloaded.Content.Headers.ContentType!.MediaType);
+        Assert.Equal(mime, downloaded.Content.Headers.ContentType!.MediaType);
         Assert.Equal(bytes, await downloaded.Content.ReadAsByteArrayAsync());
     }
 
@@ -194,6 +199,16 @@ public sealed class ModernMcpAndJobResilienceTests
         foreach (var name in new[] { "run_command", "read_file", "read_log", "job_cancel", "create_file", "symbol_search", "git_commit", "artifact_upload", "artifact_read", "artifact_import" })
             Assert.Contains(tools, t => t?["name"]?.GetValue<string>() == name);
         Assert.DoesNotContain(tools, t => t?["name"]?.GetValue<string>() == "inspect_type");
+        foreach (var name in new[] { "unity_console", "unity_scenes", "unity_play_mode", "unity_capture", "unity_test", "unity_build" })
+        {
+            Assert.DoesNotContain(tools, t => t?["name"]?.GetValue<string>() == name);
+            Assert.NotNull(sb.Host.Registry.Find(name));
+        }
+        var unity = await sb.Host.Registry.InvokeAsync("tool_discover", new JsonObject { ["query"] = "unity_" });
+        Assert.True(unity.Success, unity.ErrorMessage);
+        Assert.Contains("unity_capture", JsonSerializer.Serialize(unity.Data));
+        Assert.Contains("unity_build", JsonSerializer.Serialize(unity.Data));
+
         var schema = await sb.Host.Registry.InvokeAsync("tool_discover", new JsonObject { ["query"] = "inspect_type" });
         Assert.True(schema.Success, schema.ErrorMessage);
         Assert.Contains("inputSchema", JsonSerializer.Serialize(schema.Data));

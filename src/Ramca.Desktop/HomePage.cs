@@ -252,7 +252,7 @@ internal sealed partial class MainWindow
     }
 
     private static bool IsInspection(ToolCallRecord call) => call.Success &&
-        (call.ToolName is "read_file" or "read_range" or "read_context" or "preview_edit" or "project_context" or "project_discover" or "repo_tree" or "filename_search" or "text_search" or "regex_search" or "symbol_search" or "dependency_inspect" or "unity_editor_status" or "tail_log");
+        (call.ToolName is "read_file" or "read_range" or "read_context" or "preview_edit" or "project_context" or "project_discover" or "repo_tree" or "filename_search" or "text_search" or "regex_search" or "symbol_search" or "dependency_inspect" or "unity_editor_status" or "unity_console" or "unity_scenes" or "tail_log");
     // Collapse only adjacent recorded inspection receipts with the same session
     // and workspace. This does not infer task membership or chat identity.
     private static List<FeedItem> CollapseInspectionRuns(List<FeedItem> items)
@@ -289,6 +289,8 @@ internal sealed partial class MainWindow
             "read_file" or "read_range" or "read_context"=>"Read source",
             "project_context"=>"Project context", "project_discover"=>"Project discovery",
             "unity_editor_status"=>"Unity Editor status", "unity_script"=>"Unity script",
+            "unity_console"=>"Unity Console", "unity_scenes"=>"Unity open scenes", "unity_play_mode"=>"Unity Play Mode",
+            "unity_capture"=>"Unity screenshot", "unity_test"=>"Unity tests", "unity_build"=>"Unity build",
             "tail_log"=>"Read project log",
             "repo_tree"=>"Repository structure", "text_search" or "filename_search" or "symbol_search"=>"Search source",
             "git_status"=>"Git status", "git_diff"=>"Git diff", "git_commit"=>"Commit", "git_push"=>"Push",

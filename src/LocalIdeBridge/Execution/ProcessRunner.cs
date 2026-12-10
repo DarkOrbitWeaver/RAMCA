@@ -84,7 +84,9 @@ public sealed partial class ProcessRunner
         _logger = logger;
     }
 
-    public async Task<CommandExecutionResult> RunAsync(
+    private const string HubPipelineCli = "Packages/UnityTechnologies.UnityHub_2vrhnee42bhxm/LocalCache/Local/Unity/bin/unity.exe";
+
+    public Task<CommandExecutionResult> RunAsync(
         string category,
         string executable,
         IReadOnlyList<string> arguments,
@@ -93,7 +95,19 @@ public sealed partial class ProcessRunner
         bool parseCompilerDiagnostics = false,
         bool allowWorkspaceExecutable = false,
         CancellationToken ct = default,
-        int stdoutCaptureLimit = 0, bool managedWorktree = false)
+        int stdoutCaptureLimit = 0, bool managedWorktree = false) =>
+        RunCoreAsync(category, executable, arguments, workingDirectory, timeoutSeconds,
+            parseCompilerDiagnostics, allowWorkspaceExecutable, ct, stdoutCaptureLimit, managedWorktree, false);
+
+    // This special resolver is only reachable by RAMCA's typed Unity handlers.
+    internal Task<CommandExecutionResult> RunUnityPipelineAsync(
+        IReadOnlyList<string> arguments, string workspace, int timeout, CancellationToken ct) =>
+        RunCoreAsync("unity", "unity", arguments, workspace, timeout, false, false, ct, 32_000, false, true);
+
+    private async Task<CommandExecutionResult> RunCoreAsync(
+        string category, string executable, IReadOnlyList<string> arguments, string? workingDirectory,
+        int? timeoutSeconds, bool parseCompilerDiagnostics, bool allowWorkspaceExecutable,
+        CancellationToken ct, int stdoutCaptureLimit, bool managedWorktree, bool unityPipeline)
     {
         if (!_config.Autonomy.AllowCommands)
             throw new WorkspaceViolationException("Command execution is disabled by autonomy configuration.");
@@ -106,7 +120,8 @@ public sealed partial class ProcessRunner
         if (!Directory.Exists(workDir))
             throw new DirectoryNotFoundException($"Working directory does not exist: {workDir}");
 
-        var resolvedExe = ValidateAndResolveExecutable(executable, arguments, wsRoot, allowWorkspaceExecutable, managedWorktree);
+        var resolvedExe = ValidateAndResolveExecutable(executable, arguments, wsRoot,
+            allowWorkspaceExecutable, managedWorktree, unityPipeline);
         var effectiveTimeout = Math.Clamp(
             timeoutSeconds ?? _config.Resources.DefaultCommandTimeoutSeconds,
             1,
@@ -378,7 +393,8 @@ public sealed partial class ProcessRunner
         return ["-c", script];
     }
 
-    private string ValidateAndResolveExecutable(string executable, IReadOnlyList<string> arguments, string wsRoot, bool allowWorkspaceExecutable, bool managedWorktree)
+    private string ValidateAndResolveExecutable(string executable, IReadOnlyList<string> arguments,
+        string wsRoot, bool allowWorkspaceExecutable, bool managedWorktree, bool unityPipeline)
     {
         if (string.IsNullOrWhiteSpace(executable))
             throw new WorkspaceViolationException("Executable name must not be empty.");
@@ -452,6 +468,27 @@ public sealed partial class ProcessRunner
             _config.Autonomy.GitPushPolicy.Equals("deny", StringComparison.OrdinalIgnoreCase) &&
             arguments.Any(arg => arg.Equals("push", StringComparison.OrdinalIgnoreCase)))
             throw new WorkspaceViolationException("Direct git push is disabled by gitPushPolicy. Use an explicitly authorized Git workflow.");
+
+        if (unityPipeline && OperatingSystem.IsWindows())
+        {
+            var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (Path.IsPathFullyQualified(appData))
+            {
+                var installed = Path.GetFullPath(Path.Combine(appData, HubPipelineCli));
+                if (File.Exists(installed) && !WorkspaceGuard.IsEqualOrInside(installed, wsRoot))
+                {
+                    // Preserve existing installs that permitted the old supervised shell launcher.
+                    // An explicit Unity approval also works with shell scripts disabled.
+                    var shell = Path.GetFileNameWithoutExtension(ResolvePreferredShell());
+                    var oldPermission = _config.Autonomy.AllowShellScripts && repoPolicy?.AllowShellScripts != false &&
+                        shell is not null &&
+                        (shell.Equals("powershell", StringComparison.OrdinalIgnoreCase) || shell.Equals("pwsh", StringComparison.OrdinalIgnoreCase)) &&
+                        IsAllowedToolName(shell, repoPolicy);
+                    if (IsAllowedToolName(baseName, repoPolicy) || oldPermission)
+                        return installed;
+                }
+            }
+        }
 
         // Check if executable is an explicit path inside the workspace.
         if (executable.Contains('/') || executable.Contains('\\'))

@@ -43,11 +43,11 @@ public static partial class EditingTools
             });
 
         yield return new ToolDefinition("artifact_read", "editing",
-            "Inspect binary metadata, read byte chunks, or view PNG/JPEG natively (action=image). Raw HTTP supports binary responses.",
+            "Inspect binary metadata, read byte chunks, or preview a still image (action=image). Raw HTTP supports binary responses.",
             true, true, "None. Does not execute or unpack files.",
             [
                 new("path", "string", "File inside trusted workspace.", Required: true),
-                new("action", "string", "info, chunk or native image preview (PNG/JPEG, max 4 MiB).", Default: "info", EnumValues: ["info", "chunk", "image"]),
+                new("action", "string", "info, chunk or native preview (PNG/JPEG/still WebP, max 4 MiB).", Default: "info", EnumValues: ["info", "chunk", "image"]),
                 new("offset", "integer", "Starting byte offset.", Default: 0),
                 new("count", "integer", "Maximum bytes, up to 1 MiB.", Default: 65536),
                 new("version", "string", "Version returned by info, required for chunk.")
