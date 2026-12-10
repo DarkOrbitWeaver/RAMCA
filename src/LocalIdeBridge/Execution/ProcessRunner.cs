@@ -44,7 +44,9 @@ public sealed record CommandExecutionResult(
     bool LogTruncated,
     IReadOnlyList<CompilerDiagnostic> Diagnostics,
     string? StdoutCapture = null,
-    bool StdoutCaptureTruncated = false);
+    bool StdoutCaptureTruncated = false,
+    bool ProcessExitObserved = true,
+    bool OutputDrainIncomplete = false);
 
 /// <summary>
 /// Policy-enforced, cancellable, bounded-memory command runner with disk-backed streaming logs,
@@ -169,6 +171,8 @@ public sealed partial class ProcessRunner
         var timedOut = false;
         var cancelled = false;
         var outputDrainIncomplete = false;
+        var streamInterrupted = 0;
+        var processExitObserved = true;
         int exitCode;
 
         async Task PumpStreamAsync(StreamReader reader, string prefix)
@@ -228,9 +232,11 @@ public sealed partial class ProcessRunner
                 }
                 if (current.Length > 0) Emit(current.ToString());
             }
-            catch (OperationCanceledException) { }
-            catch (IOException) { }
-            catch (ObjectDisposedException) { }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+            {
+                // The command can still exit normally even if its output was cut off.
+                Interlocked.Exchange(ref streamInterrupted, 1);
+            }
         }
 
         var stdoutTask = PumpStreamAsync(proc.StandardOutput, "out");
@@ -264,13 +270,20 @@ public sealed partial class ProcessRunner
                 try { proc.StandardError.Dispose(); } catch { }
                 await Task.WhenAny(drain, Task.Delay(1000, CancellationToken.None)).ConfigureAwait(false);
             }
+            processExitObserved = proc.HasExited;
             logWriter.WriteLine("meta", timedOut
-                ? $"Terminated after exceeding timeout of {effectiveTimeout}s."
-                : "Terminated due to cancellation request.");
+                ? $"Command exceeded timeout of {effectiveTimeout}s."
+                : "Command cancellation requested.");
+            logWriter.WriteLine("meta", processExitObserved
+                ? "Command process exited. Work submitted to an existing external application may still be running."
+                : "Could not confirm command process exit. Do not retry until its state is known.");
             exitCode = timedOut ? -124 : -130;
         }
         finally
         {
+            outputDrainIncomplete |= Volatile.Read(ref streamInterrupted) != 0;
+            if (Volatile.Read(ref streamInterrupted) != 0)
+                logWriter.WriteLine("meta", "Output stream was interrupted; execution log may be incomplete.");
             _supervisor.Unregister(pid);
             logWriter.Complete();
             sw.Stop();
@@ -293,8 +306,10 @@ public sealed partial class ProcessRunner
             logWriter.TotalBytes,
             logWriter.WasTruncated || outputDrainIncomplete,
             diagnostics,
-            capturedStdout?.ToString(),
-            stdoutCaptureTruncated || outputDrainIncomplete || (capturedStdout is not null && (!stdoutTask.IsCompletedSuccessfully || !stderrTask.IsCompletedSuccessfully)));
+            stdoutTask.IsCompletedSuccessfully ? capturedStdout?.ToString() : null,
+            stdoutCaptureTruncated || outputDrainIncomplete || (capturedStdout is not null && !stdoutTask.IsCompletedSuccessfully),
+            processExitObserved,
+            outputDrainIncomplete);
 
         if (exitCode != 0)
             _logger.Warn("exec", $"{category} '{Path.GetFileName(resolvedExe)}' exited with {exitCode}", $"execId={execId}", sw.ElapsedMilliseconds);

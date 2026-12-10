@@ -252,7 +252,7 @@ internal sealed partial class MainWindow
     }
 
     private static bool IsInspection(ToolCallRecord call) => call.Success &&
-        (call.ToolName is "read_file" or "read_range" or "read_context" or "preview_edit" or "project_context" or "project_discover" or "repo_tree" or "filename_search" or "text_search" or "symbol_search" or "dependency_inspect");
+        (call.ToolName is "read_file" or "read_range" or "read_context" or "preview_edit" or "project_context" or "project_discover" or "repo_tree" or "filename_search" or "text_search" or "regex_search" or "symbol_search" or "dependency_inspect" or "unity_editor_status" or "tail_log");
     // Collapse only adjacent recorded inspection receipts with the same session
     // and workspace. This does not infer task membership or chat identity.
     private static List<FeedItem> CollapseInspectionRuns(List<FeedItem> items)
@@ -288,10 +288,18 @@ internal sealed partial class MainWindow
             "run_command"=>"Command", "dotnet_build"=>"Build", "dotnet_test"=>"Tests",
             "read_file" or "read_range" or "read_context"=>"Read source",
             "project_context"=>"Project context", "project_discover"=>"Project discovery",
+            "unity_editor_status"=>"Unity Editor status", "unity_script"=>"Unity script",
+            "tail_log"=>"Read project log",
             "repo_tree"=>"Repository structure", "text_search" or "filename_search" or "symbol_search"=>"Search source",
             "git_status"=>"Git status", "git_diff"=>"Git diff", "git_commit"=>"Commit", "git_push"=>"Push",
             _=>Fmt.Humanize(call.ToolName)
         };
+        if(call.ToolName=="run_command")
+        {
+            if(call.Success)return "Command exited";
+            if(call.ErrorCode=="timeout")return "Command timed out";
+            if(call.ErrorCode=="cancelled")return "Command cancelled";
+        }
         return call.Success?(IsInspection(call)?label:label+" completed"):label+" failed";
     }
     private static string CallIcon(ToolCallRecord call) => call.Category switch

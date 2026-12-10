@@ -786,14 +786,14 @@ internal sealed partial class MainWindow
         using var dialog=Dialogs.Window("AI tool preferences",new Size(600,390));
         var rows=Theme.Rows(56,26,38,26,38,-1,48);rows.Padding=new Padding(18);
         rows.Controls.Add(Theme.Label("AI tool efficiency",false,Theme.Heading),0,0);
-        var modes=new[]{"auto","text","structured"};var profiles=new[]{"standard","compact"};
-        var mode=Theme.Combo();mode.Items.AddRange(new object[]{"Compatible (automatic)","Text only (single result)","Structured only (single result)"});
+        var modes=new[]{"auto","text","structured"};var profiles=new[]{"auto","standard","compact"};
+        var mode=Theme.Combo();mode.Items.AddRange(new object[]{"Automatic (recommended)","Text only (single result)","Structured only (single result)"});
         mode.SelectedIndex=Math.Max(0,Array.IndexOf(modes,Host.Config.Integrations.McpResultMode));mode.Dock=DockStyle.Fill;
-        var profile=Theme.Combo();profile.Items.AddRange(new object[]{"Standard (all routine tools)","Compact (small catalog + discovery)"});
+        var profile=Theme.Combo();profile.Items.AddRange(new object[]{"Automatic (recommended)","Standard (full catalog)","Compact (small catalog + discovery)"});
         profile.SelectedIndex=Math.Max(0,Array.IndexOf(profiles,Host.Config.Integrations.McpToolProfile));profile.Dock=DockStyle.Fill;
         rows.Controls.Add(Theme.Label("Result format",true),0,1);rows.Controls.Add(mode,0,2);
         rows.Controls.Add(Theme.Label("Tool catalog (next launch)",true),0,3);rows.Controls.Add(profile,0,4);
-        var info=Theme.Reader();info.Text="Single-result modes reduce duplicate payloads. Use Compatible if a client cannot read the result. Compact may require more tool discovery calls; choose it only when it improves your workflow. Existing client catalogs may need refreshing.";rows.Controls.Add(Theme.Wrap(info),0,5);
+        var info=Theme.Reader();info.Text="Automatic uses compact results and discovery for modern MCP clients and preserves older clients. Use Standard if a client needs all tools listed at once. Refresh the client catalog after restarting RAMCA.";rows.Controls.Add(Theme.Wrap(info),0,5);
         var actions=Theme.Flow();actions.FlowDirection=FlowDirection.RightToLeft;
         var save=Theme.Button("Save",()=>dialog.DialogResult=DialogResult.OK,"check",ButtonKind.Primary);
         var cancel=Theme.Button("Cancel",()=>dialog.DialogResult=DialogResult.Cancel);

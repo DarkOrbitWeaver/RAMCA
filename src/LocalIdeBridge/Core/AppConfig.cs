@@ -69,7 +69,7 @@ public sealed class AppConfig
     }
     public void SaveSupervisorToolPreferences(PortablePaths paths,string resultMode,string profile)
     {
-        if(resultMode is not ("auto" or "text" or "structured") || profile is not ("standard" or "compact"))
+        if(resultMode is not ("auto" or "text" or "structured") || profile is not ("auto" or "standard" or "compact"))
             throw new ArgumentException("Unknown MCP tool preference.");
         lock(_workspaceConfigLock)
         {
@@ -328,12 +328,12 @@ public sealed class IntegrationSettings
     public bool EnableRoslynSemantic { get; set; } = true;
     public bool EnableOpenApi { get; set; } = true;
     public bool EnableMcpSseStream { get; set; } = true;
-    /// <summary>auto preserves legacy clients; text or structured sends one full result.</summary>
+    /// <summary>auto sends one full result for modern MCP and preserves the legacy envelope.</summary>
     public string McpResultMode { get; set; } = "auto";
     /// <summary>Opt in to advertising multi-agent tools in the MCP catalog.</summary>
     public bool AdvertiseAgentBoardTools { get; set; }
-    /// <summary>standard preserves direct tool discovery; compact exposes routine tools plus on-demand discovery.</summary>
-    public string McpToolProfile { get; set; } = "standard";
+    /// <summary>auto uses compact discovery on modern MCP and standard discovery on legacy MCP.</summary>
+    public string McpToolProfile { get; set; } = "auto";
 }
 
 /// <summary>

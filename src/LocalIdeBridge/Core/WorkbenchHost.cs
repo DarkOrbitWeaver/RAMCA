@@ -111,6 +111,7 @@ public sealed class WorkbenchHost : IAsyncDisposable
             Registry.RegisterRange(ContextReadTools.Create(Guard, Config));
             Registry.RegisterRange(ProjectContextTools.Create(Guard, Registry, Database));
             Registry.RegisterRange(BuildGitCommandTools.Create(Paths, Config, Guard, Database, Logs, Runner, ProcessSupervisor));
+            Registry.RegisterRange(UnityPipelineTools.Create(Guard, Runner, Credentials));
             Registry.RegisterRange(JobAndWorkflowTools.Create(Guard, Database, Jobs, Workflows));
             Registry.RegisterRange(OperationLedgerTools.Create(Guard, Database, Registry));
             Registry.RegisterRange(AgentBoardTools.Create(Guard, Board, Database, Registry));

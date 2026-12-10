@@ -1,11 +1,14 @@
 [CmdletBinding()]
 param(
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'release'),
+    [string]$OutputDirectory,
     [ValidateSet('win-x64','win-arm64')][string]$Runtime = 'win-x64',
     [switch]$StageOnly
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($PSScriptRoot)
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $OutputDirectory = Join-Path $root 'release'
+}
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 $separator = [IO.Path]::DirectorySeparatorChar
 $root = $root.TrimEnd($separator)

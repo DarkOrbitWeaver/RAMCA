@@ -26,7 +26,10 @@ public static class WorkspaceTools
         if (atRoot && File.Exists(Path.Combine(workspace, "ProjectSettings", "ProjectVersion.txt")))
         {
             if (name.Equals("Packages", StringComparison.OrdinalIgnoreCase)) return false;
-            if (name is "Library" or "Temp" or "Logs" or "UserSettings") return true;
+            if (name.Equals("Library", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Temp", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Logs", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("UserSettings", StringComparison.OrdinalIgnoreCase)) return true;
         }
         if (DefaultIgnoredDirs.Contains(name)) return true;
         if (File.Exists(Path.Combine(directory, PortablePaths.LocalStateMarker))) return true;
@@ -98,7 +101,7 @@ public static class WorkspaceTools
         yield return new ToolDefinition(
             Name: "workspace_status",
             Category: "workspace",
-            Description: "Returns active workspace details, current Git branch and dirty summary, active session info, supervisor steering note, and autonomy policy summary.",
+            Description: "Returns active workspace details, version-control provider and verified pending count when known, active session info, supervisor steering note, and autonomy policy summary.",
             IsReadOnly: true,
             IsIdempotent: true,
             SideEffects: "None.",
@@ -114,8 +117,12 @@ public static class WorkspaceTools
                 var repoPolicy = guard.LoadRepoPolicy(ws);
 
                 string? gitBranch = null;
-                int dirtyCount = 0;
-                bool isGitRepo = Directory.Exists(Path.Combine(ws, ".git")) || File.Exists(Path.Combine(ws, ".git"));
+                int? dirtyCount = null;
+                string? statusReason = null;
+                var isGitRepo = Directory.Exists(Path.Combine(ws, ".git")) || File.Exists(Path.Combine(ws, ".git"));
+                var isUnityVersionControl = Directory.Exists(Path.Combine(ws, ".plastic")) ||
+                    File.Exists(Path.Combine(ws, ".plastic"));
+                var provider = isGitRepo ? "git" : isUnityVersionControl ? "unity_version_control" : "none";
                 if (isGitRepo)
                 {
                     try
@@ -124,7 +131,7 @@ public static class WorkspaceTools
                         // -z preserves unusual/unicode filenames and avoids display
                         // quoting. Unborn repos have a valid branch even without HEAD.
                         var st = await runner.RunAsync("git", "git",
-                            ["status", "--porcelain=v1", "-b", "-z"], ws,
+                            ["--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "-b", "-z"], ws,
                             timeoutSeconds: 15, ct: ct, stdoutCaptureLimit: 2_000_000);
                         if (st.ExitCode != 0 || st.StdoutCaptureTruncated || st.StdoutCapture is null)
                             return ToolResult.Fail("git_status_incomplete",
@@ -141,14 +148,18 @@ public static class WorkspaceTools
                                 : head.StartsWith("HEAD (", StringComparison.Ordinal)
                                     ? "HEAD"
                                     : head.Split("...", 2, StringSplitOptions.None)[0];
+                        dirtyCount = 0;
                         for (var i = 1; i < entries.Length; i++)
                         {
                             var value = entries[i];
                             if (value.Length < 4 || value[2] != ' ')
                                 return ToolResult.Fail("git_status_incomplete", "Unexpected Git porcelain record; refusing a false clean status.");
                             dirtyCount++;
-                            if ((value[0] is 'R' or 'C' || value[1] is 'R' or 'C') && i + 1 < entries.Length)
-                                i++; // old path follows a rename/copy record in -z mode.
+                            if (value[0] is 'R' or 'C' || value[1] is 'R' or 'C')
+                            {
+                                if (++i >= entries.Length)
+                                    return ToolResult.Fail("git_status_incomplete", "Git did not return the source of a rename/copy.");
+                            }
                         }
                     }
                     catch (OperationCanceledException) { throw; }
@@ -158,14 +169,30 @@ public static class WorkspaceTools
                     }
                 }
 
+                if (provider == "unity_version_control")
+                {
+                    var status = await UnityVersionControlStatus.ReadAsync(ws, runner, ct);
+                    statusReason = status.Reason;
+                    dirtyCount = status.PendingCount;
+                }
+                else if (provider == "none")
+                    statusReason = "no_detected_version_control";
+
                 return ToolResult.Ok(
-                    $"Workspace '{Path.GetFileName(ws)}' active (git={(gitBranch ?? "none")}, dirty={dirtyCount}).",
+                    $"Workspace '{Path.GetFileName(ws)}' active (vcs={provider}, branch={gitBranch ?? "unknown"}, pending={dirtyCount?.ToString() ?? "unknown"}).",
                     new
                     {
                         workspace = ws,
                         isGitRepository = isGitRepo,
                         gitBranch,
-                        modifiedOrUntrackedCount = dirtyCount,
+                        modifiedOrUntrackedCount = isGitRepo ? dirtyCount : null,
+                        versionControl = new
+                        {
+                            provider,
+                            status = dirtyCount.HasValue ? "known" : "unknown",
+                            pendingCount = dirtyCount,
+                            reason = statusReason
+                        },
                         sessionId = session?.Id ?? db.ActiveSessionId,
                         historySessionShared = true,
                         sessionToolCalls = session?.ToolCallCount ?? 0,
@@ -268,13 +295,14 @@ public static class WorkspaceTools
         yield return new ToolDefinition(
             Name: "filename_search",
             Category: "code_intel",
-            Description: "Searches filenames and relative paths in the workspace by wildcard glob (e.g. '*.cs', '**/*Test*.cs') or case-insensitive substring.",
+            Description: "Searches filenames by glob or case-insensitive substring. Set directory to skip unrelated folders.",
             IsReadOnly: true,
             IsIdempotent: true,
             SideEffects: "None.",
             Parameters:
             [
                 new("pattern", "string", "Filename substring or wildcard pattern (* and ? supported).", Required: true),
+                new("directory", "string", "Optional workspace-relative directory to search recursively."),
                 new("maxResults", "integer", "Maximum matches to return (1-500).", Default: 100),
                 new("includeIgnored", "boolean", "Include ignored directories like bin/obj/node_modules.", Default: false)
             ],
@@ -285,26 +313,28 @@ public static class WorkspaceTools
                 var maxResults = Math.Clamp(args.OptionalInt("maxResults", 100), 1, 500);
                 var includeIgnored = args.OptionalBool("includeIgnored", false);
                 var regex = PatternToMatcher(pattern);
+                var directory = ResolveSearchDirectory(ws, guard, args.OptionalString("directory"), includeIgnored);
+                bool Candidate(string file)
+                {
+                    if (regex is not null)
+                        return MatchesSearchGlob(regex, file, ws, directory, guard);
+                    return Path.GetFileName(file).Contains(pattern, StringComparison.OrdinalIgnoreCase) ||
+                        guard.GetRelativePathUnix(ws, file).Contains(pattern, StringComparison.OrdinalIgnoreCase);
+                }
 
                 var matches = new List<object>();
                 var truncated = false;
 
-                foreach (var file in EnumerateWorkspaceFiles(ws, guard, includeIgnored, ct))
+                foreach (var file in EnumerateWorkspaceFiles(ws, guard, includeIgnored, ct, Candidate, directory))
                 {
-                    var rel = guard.GetRelativePathUnix(ws, file);
-                    var name = Path.GetFileName(file);
-                    if (regex is not null ? (regex.IsMatch(name) || regex.IsMatch(rel))
-                        : (name.Contains(pattern, StringComparison.OrdinalIgnoreCase) || rel.Contains(pattern, StringComparison.OrdinalIgnoreCase)))
+                    if (matches.Count >= maxResults)
                     {
-                        if (matches.Count >= maxResults)
-                        {
-                            truncated = true;
-                            break;
-                        }
-                        long size = 0;
-                        try { size = new FileInfo(file).Length; } catch { }
-                        matches.Add(new { path = rel, sizeBytes = size });
+                        truncated = true;
+                        break;
                     }
+                    long size = 0;
+                    try { size = new FileInfo(file).Length; } catch { }
+                    matches.Add(new { path = guard.GetRelativePathUnix(ws, file), sizeBytes = size });
                 }
 
                 return Task.FromResult(ToolResult.Ok(
@@ -360,15 +390,45 @@ public static class WorkspaceTools
             });
     }
 
+    internal static string ResolveSearchDirectory(string workspaceRoot, WorkspaceGuard guard,
+        string? directory, bool includeIgnored = false)
+    {
+        if (directory is null || directory == ".") return workspaceRoot;
+        if (string.IsNullOrWhiteSpace(directory) || Path.IsPathRooted(directory))
+            throw new ArgumentException("Search directory must be a nonempty workspace-relative path.");
+
+        var fullPath = guard.ResolvePath(directory, explicitWorkspace: workspaceRoot);
+        if (!Directory.Exists(fullPath))
+            throw new ArgumentException($"Search directory does not exist: {directory}");
+
+        if (!includeIgnored)
+        {
+            for (var current = fullPath; guard.GetRelativePathUnix(workspaceRoot, current).Length > 0;
+                current = Path.GetDirectoryName(current)!)
+            {
+                if (IsGeneratedDirectory(workspaceRoot, current))
+                    throw new ArgumentException($"Search directory is ignored: {directory}");
+            }
+        }
+        return fullPath;
+    }
+
+    internal static bool MatchesSearchGlob(Regex glob, string file, string workspaceRoot,
+        string searchDirectory, WorkspaceGuard guard) =>
+        glob.IsMatch(Path.GetFileName(file)) ||
+        glob.IsMatch(guard.GetRelativePathUnix(workspaceRoot, file)) ||
+        (searchDirectory != workspaceRoot && glob.IsMatch(guard.GetRelativePathUnix(searchDirectory, file)));
+
     public static IEnumerable<string> EnumerateWorkspaceFiles(
         string workspaceRoot,
         WorkspaceGuard guard,
         bool includeIgnored,
         CancellationToken ct,
-        Func<string, bool>? fileFilter = null)
+        Func<string, bool>? fileFilter = null,
+        string? searchDirectory = null)
     {
         var stack = new Stack<string>();
-        stack.Push(workspaceRoot);
+        stack.Push(searchDirectory ?? workspaceRoot);
 
         while (stack.Count > 0)
         {
@@ -398,7 +458,6 @@ public static class WorkspaceTools
             for (var i = subDirs.Length - 1; i >= 0; i--)
             {
                 var sd = subDirs[i];
-                var name = Path.GetFileName(sd);
                 if (!includeIgnored && IsGeneratedDirectory(workspaceRoot, sd))
                     continue;
                 if (guard.IsSafeEntryInsideWorkspace(workspaceRoot, sd))

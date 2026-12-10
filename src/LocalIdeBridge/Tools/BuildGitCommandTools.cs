@@ -38,7 +38,8 @@ public static class BuildGitCommandTools
                 new("useShell", "boolean", "Execute 'command' via PowerShell (pwsh/powershell on Windows, pwsh/bash fallback elsewhere).", Default: false),
                 new("allowWorkspaceExecutable", "boolean", "Permit executing a compiled binary located strictly inside the active workspace.", Default: false),
                 new("workingDirectory", "string", "Optional relative subdirectory inside the active workspace."),
-                new("timeoutSeconds", "integer", "Execution timeout in seconds (clamped to config resources.maxCommandTimeoutSeconds).")
+                new("timeoutSeconds", "integer", "Execution timeout in seconds (clamped to config resources.maxCommandTimeoutSeconds)."),
+                new("label", "string", "Optional short action name for activity, such as 'Inspect active scene'. Do not include command text or secrets.")
             ],
             Handler: async (args, _, ct) =>
             {
@@ -67,7 +68,7 @@ public static class BuildGitCommandTools
                 }
 
                 var res = await runner.RunAsync(category, exe, finalArgs, workDir, timeout, parseCompilerDiagnostics: true, allowWorkspaceExecutable: allowWsExe, ct: ct);
-                return FormatCommandResult(res);
+                return FormatCommandResult(res, logs.FormatCommandLabel(args.OptionalString("label")));
             });
 
         yield return new ToolDefinition(
@@ -266,6 +267,55 @@ public static class BuildGitCommandTools
                 return Task.FromResult(ToolResult.Ok(
                     $"Read {slice.ReturnedLines} log line(s) from '{slice.ExecutionId}' (lines {slice.StartLine}..{slice.EndLine} of {slice.TotalLines}).",
                     slice));
+            });
+
+        yield return new ToolDefinition(
+            Name: "tail_log",
+            Category: "execution",
+            Description: "Reads a bounded tail of a live workspace .log file, even while the application writes it when the application permits shared reads.",
+            IsReadOnly: true,
+            IsIdempotent: true,
+            SideEffects: "None.",
+            Parameters:
+            [
+                new("path", "string", "Workspace-relative .log file path.", Required: true),
+                new("maxLines", "integer", "Maximum matching lines to return (1–200).", Default: 60),
+                new("maxBytes", "integer", "Maximum bytes to scan from the tail (1024–65536).", Default: 32768),
+                new("contains", "string", "Optional case-insensitive substring in the scanned tail.")
+            ],
+            Handler: (args, _, ct) =>
+            {
+                var path = args.RequireString("path");
+                if (!path.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
+                    return Task.FromResult(ToolResult.Fail("invalid_arguments", "tail_log only accepts workspace .log files."));
+
+                var fullPath = guard.ResolvePath(path, forWrite: false);
+                try
+                {
+                    var tail = logs.ReadWorkspaceTail(fullPath, args.OptionalInt("maxLines", 60),
+                        args.OptionalInt("maxBytes", 32768), args.OptionalString("contains"), ct);
+                    return Task.FromResult(ToolResult.Ok(
+                        $"Read {tail.ReturnedLines} line(s) from the last {tail.ScannedBytes} bytes of '{Path.GetFileName(fullPath)}'.",
+                        tail));
+                }
+                catch (FileNotFoundException)
+                {
+                    return Task.FromResult(ToolResult.Fail("not_found", "Log file does not exist in the workspace."));
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    return Task.FromResult(ToolResult.Fail("not_found", "Log directory does not exist in the workspace."));
+                }
+                catch (DecoderFallbackException)
+                {
+                    return Task.FromResult(ToolResult.Fail("log_encoding",
+                        "Log tail is not valid UTF-8 or BOM-marked UTF-16. Check the application's log encoding."));
+                }
+                catch (IOException ex)
+                {
+                    return Task.FromResult(ToolResult.Fail("log_unavailable",
+                        $"Cannot read this log snapshot. If the application has it exclusively open, try again after it releases the file. ({ex.GetType().Name})"));
+                }
             });
 
         yield return new ToolDefinition(
@@ -795,9 +845,10 @@ public static class BuildGitCommandTools
         return list;
     }
 
-    private static object BuildCommandPayload(CommandExecutionResult res, object? extra = null) => new
+    private static object BuildCommandPayload(CommandExecutionResult res, object? extra = null, string? label = null) => new
     {
         executionId = res.ExecutionId,
+        label,
         category = res.Category,
         executable = res.Executable,
         workingDirectory = res.WorkingDirectory,
@@ -807,6 +858,8 @@ public static class BuildGitCommandTools
         exitCode = res.ExitCode,
         timedOut = res.TimedOut,
         cancelled = res.Cancelled,
+        processExitObserved = res.ProcessExitObserved,
+        outputDrainIncomplete = res.OutputDrainIncomplete,
         diagnostics = res.Diagnostics,
         outputExcerpt = res.OutputExcerpt,
         extra,
@@ -819,15 +872,22 @@ public static class BuildGitCommandTools
         }
     };
 
-    private static ToolResult FormatCommandResult(CommandExecutionResult res)
+    private static ToolResult FormatCommandResult(CommandExecutionResult res, string? label = null)
     {
-        var payload = BuildCommandPayload(res);
+        var payload = BuildCommandPayload(res, label: label);
+        string name = string.IsNullOrEmpty(label) ? $"{res.Category} '{res.Executable}'" : label;
+        string partial = res.OutputDrainIncomplete ? " Output capture is incomplete." : "";
         if (res.ExitCode == 0)
-            return ToolResult.Ok($"{res.Category} '{res.Executable}' succeeded in {res.DurationMs}ms.", payload, res.ExecutionId);
-        if (res.TimedOut)
-            return ToolResult.Fail("timeout", $"{res.Category} '{res.Executable}' timed out after {res.DurationMs}ms.", payload, res.ExecutionId);
-        if (res.Cancelled)
-            return ToolResult.Fail("cancelled", $"{res.Category} '{res.Executable}' was cancelled.", payload, res.ExecutionId);
-        return ToolResult.Fail("command_failed", $"{res.Category} '{res.Executable}' exited with code {res.ExitCode}.", payload, res.ExecutionId);
+            return ToolResult.Ok($"{name} exited with code 0 in {res.DurationMs}ms.{partial}", payload, res.ExecutionId);
+        if (res.TimedOut || res.Cancelled)
+        {
+            string outcome = res.TimedOut ? $"timed out after {res.DurationMs}ms" : "was cancelled";
+            string state = res.ProcessExitObserved
+                ? "The command process exited. Check any external application before retrying."
+                : "Command process exit was not confirmed. Check its state before retrying.";
+            return ToolResult.Fail(res.TimedOut ? "timeout" : "cancelled",
+                $"{name} {outcome}. {state}{partial}", payload, res.ExecutionId);
+        }
+        return ToolResult.Fail("command_failed", $"{name} exited with code {res.ExitCode}.{partial}", payload, res.ExecutionId);
     }
 }

@@ -49,7 +49,7 @@ public sealed class SearchAndIntelTools
         yield return new ToolDefinition(
             Name: "text_search",
             Category: "code_intel",
-            Description: "Search one or several literal queries in a single workspace scan. Returns focused match snippets and line/column locations.",
+            Description: "Search one or several literal queries in a single scan. Set directory to skip unrelated folders.",
             IsReadOnly: true,
             IsIdempotent: true,
             SideEffects: "None.",
@@ -58,6 +58,7 @@ public sealed class SearchAndIntelTools
                 new("query", "string", "One literal substring."),
                 new("queries", "array", "Alternative: 1..16 literal substrings, searched together.", ItemsSchema: new JsonObject { ["type"] = "string" }),
                 new("filePattern", "string", "Optional wildcard filename filter such as '*.cs' or '*.json'."),
+                new("directory", "string", "Optional workspace-relative directory to search recursively."),
                 new("caseSensitive", "boolean", "Match case strictly.", Default: false),
                 new("maxResults", "integer", "Maximum matches returned (1-300).", Default: 100)
             ],
@@ -65,6 +66,7 @@ public sealed class SearchAndIntelTools
             {
                 var ws = _guard.RequireActiveWorkspace();
                 var filePattern = args.OptionalString("filePattern");
+                var directory = WorkspaceTools.ResolveSearchDirectory(ws, _guard, args.OptionalString("directory"));
                 var caseSensitive = args.OptionalBool("caseSensitive", false);
                 var maxResults = Math.Clamp(args.OptionalInt("maxResults", 100), 1, 300);
                 var cmp = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
@@ -85,7 +87,7 @@ public sealed class SearchAndIntelTools
                     }))).ToArray();
 
                 var (matches, filesScanned, truncated) = ScanLines(ws, filePattern, maxResults, matchers,
-                    allowLongLines: true, ct);
+                    allowLongLines: true, ct, searchDirectory: directory);
 
                 return Task.FromResult(ToolResult.Ok(
                     $"Found {matches.Count} literal match(es) across {filesScanned} file(s){(truncated ? " (truncated)" : "")}.",
@@ -96,7 +98,7 @@ public sealed class SearchAndIntelTools
         yield return new ToolDefinition(
             Name: "regex_search",
             Category: "code_intel",
-            Description: "Performs timeout-protected streaming regular-expression search across workspace files. Reports engine='text-regex'.",
+            Description: "Search files with a timeout-protected regex. Set directory to skip unrelated folders.",
             IsReadOnly: true,
             IsIdempotent: true,
             SideEffects: "None.",
@@ -104,6 +106,7 @@ public sealed class SearchAndIntelTools
             [
                 new("pattern", "string", ".NET regular expression pattern.", Required: true),
                 new("filePattern", "string", "Optional wildcard filename filter such as '*.cs'."),
+                new("directory", "string", "Optional workspace-relative directory to search recursively."),
                 new("caseSensitive", "boolean", "Case-sensitive regex evaluation.", Default: false),
                 new("maxResults", "integer", "Maximum matches returned (1-300).", Default: 100)
             ],
@@ -112,6 +115,7 @@ public sealed class SearchAndIntelTools
                 var ws = _guard.RequireActiveWorkspace();
                 var pattern = args.RequireString("pattern");
                 var filePattern = args.OptionalString("filePattern");
+                var directory = WorkspaceTools.ResolveSearchDirectory(ws, _guard, args.OptionalString("directory"));
                 var caseSensitive = args.OptionalBool("caseSensitive", false);
                 var maxResults = Math.Clamp(args.OptionalInt("maxResults", 100), 1, 300);
 
@@ -141,7 +145,7 @@ public sealed class SearchAndIntelTools
                     }
                 };
                 var (matches, filesScanned, truncated) = ScanLines(ws, filePattern, maxResults,
-                    [(null, matchRegex)], allowLongLines: false, ct, () => regexTimedOut);
+                    [(null, matchRegex)], allowLongLines: false, ct, () => regexTimedOut, directory);
                 truncated |= regexTimedOut;
 
                 return Task.FromResult(ToolResult.Ok(
@@ -918,22 +922,23 @@ public sealed class SearchAndIntelTools
         IReadOnlyList<(string? Label, Func<string, int> Match)> matchers,
         bool allowLongLines,
         CancellationToken ct,
-        Func<bool>? shouldStop = null)
+        Func<bool>? shouldStop = null,
+        string? searchDirectory = null)
     {
+        var directory = searchDirectory ?? workspaceRoot;
         var glob = string.IsNullOrWhiteSpace(filePattern) ? null : WorkspaceTools.PatternToMatcher(filePattern);
+        bool Candidate(string file) => glob is not null
+            ? WorkspaceTools.MatchesSearchGlob(glob, file, workspaceRoot, directory, _guard)
+            : string.IsNullOrWhiteSpace(filePattern) ||
+                Path.GetFileName(file).Contains(filePattern, StringComparison.OrdinalIgnoreCase);
         var matches = new List<object>();
         var filesScanned = 0;
         var truncated = false;
 
-        foreach (var file in WorkspaceTools.EnumerateWorkspaceFiles(workspaceRoot, _guard, includeIgnored: false, ct))
+        foreach (var file in WorkspaceTools.EnumerateWorkspaceFiles(workspaceRoot, _guard, includeIgnored: false, ct,
+                     Candidate, directory))
         {
             var rel = _guard.GetRelativePathUnix(workspaceRoot, file);
-            var name = Path.GetFileName(file);
-            if (glob is not null && !glob.IsMatch(name) && !glob.IsMatch(rel))
-                continue;
-            if (glob is null && !string.IsNullOrWhiteSpace(filePattern) &&
-                !name.Contains(filePattern, StringComparison.OrdinalIgnoreCase))
-                continue;
 
             FileInfo fi;
             try { fi = new FileInfo(file); } catch { continue; }

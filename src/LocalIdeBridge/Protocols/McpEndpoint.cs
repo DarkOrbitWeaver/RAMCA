@@ -43,6 +43,7 @@ public sealed class McpServer
     private readonly ConnectionInstructions _instructions;
     private readonly RedactingLogger _logger;
     private readonly JsonArray _toolCatalog;
+    private readonly JsonArray _modernToolCatalog;
     private readonly BoundedLruCache<string, McpSessionInfo> _mcpSessions = new(128, 256 * 1024, StringComparer.Ordinal);
     private readonly BoundedRingBuffer<(string SessionId, string Payload)> _sseNotifications = new(128);
     private readonly object _sseSubLock = new();
@@ -64,7 +65,11 @@ public sealed class McpServer
         _registry = registry;
         _instructions = instructions;
         _logger = logger;
-        _toolCatalog = BuildToolCatalog(registry, config.Integrations.AdvertiseAgentBoardTools, config.Integrations.McpToolProfile);
+        var settings = config.Integrations;
+        _toolCatalog = BuildToolCatalog(registry, settings.AdvertiseAgentBoardTools, settings.McpToolProfile);
+        _modernToolCatalog = string.Equals(settings.McpToolProfile, "auto", StringComparison.OrdinalIgnoreCase)
+            ? BuildToolCatalog(registry, settings.AdvertiseAgentBoardTools, "compact")
+            : _toolCatalog;
 
     }
 
@@ -664,7 +669,7 @@ public sealed class McpServer
                         ["version"] = "1.0.0"
                     },
                     ["instructions"] =
-                        "LocalIdeBridge exposes trusted local software-engineering tools (workspace inspection, Roslyn C# semantic code intelligence, atomic file editing/patching, builds, tests, Git, async jobs, and DAG workflows). Start with workspace_list. Pass workspace on each project call when multiple folders are trusted. Use job_start for long-running commands."
+                        "Start with workspace_list. Pin workspace on project calls. Resume via project_context, narrow searches by directory, and use job_start for long commands. Find specialist tools through tool_discover."
                 };
 
                 _logger.Info("mcp", $"Initialized MCP client (protocol={negotiated}{(sid is null ? ", stateless" : $", session={sid[..12]}...")}).");
@@ -676,7 +681,8 @@ public sealed class McpServer
 
             case "tools/list":
             {
-                var toolListResult = new JsonObject { ["tools"] = _toolCatalog.DeepClone() };
+                var catalog = isStateless2026 ? _modernToolCatalog : _toolCatalog;
+                var toolListResult = new JsonObject { ["tools"] = catalog.DeepClone() };
                 if (isStateless2026)
                 {
                     toolListResult["ttlMs"] = 30000;
@@ -728,22 +734,21 @@ public sealed class McpServer
                 if (!isStateless2026 && connectionBinding is not null && transportSession.StartsWith("mcp_", StringComparison.Ordinal))
                     NotifySessionCompletion(transportSession, toolName, res);
                 var structuredNode = JsonSerializer.SerializeToNode(res, AppConfig.JsonOptions) as JsonObject ?? new JsonObject();
-                // Explicit modes avoid duplicate data without guessing what a client
-                // can parse. Auto preserves the existing legacy protocol contract.
                 var mode = _config.Integrations.McpResultMode;
                 var textOnly = string.Equals(mode, "text", StringComparison.OrdinalIgnoreCase);
-                var structuredOnly = string.Equals(mode, "structured", StringComparison.OrdinalIgnoreCase);
-                var textPayload = structuredOnly
-                    ? new JsonObject { ["summary"] = res.Summary, ["fullResultInStructuredContent"] = true }.ToJsonString()
-                    : structuredNode.ToJsonString();
-                if (!textOnly && !structuredOnly && isStateless2026 && textPayload.Length > 2_000)
-                {
-                    textPayload = new JsonObject
+                // The modern connector reads structuredContent. Keep the legacy payload
+                // in auto mode for older MCP sessions; explicit text mode still works.
+                var singleCopy = !textOnly && (isStateless2026 ||
+                    string.Equals(mode, "structured", StringComparison.OrdinalIgnoreCase));
+                var textPayload = singleCopy
+                    ? new JsonObject
                     {
                         ["summary"] = res.Summary,
+                        ["errorCode"] = res.ErrorCode,
+                        ["errorMessage"] = res.ErrorMessage,
                         ["fullResultInStructuredContent"] = true
-                    }.ToJsonString();
-                }
+                    }.ToJsonString(AppConfig.JsonOptions)
+                    : structuredNode.ToJsonString();
 
                 var callResult = new JsonObject
                 {

@@ -10,10 +10,11 @@ public static class DiscoveryTools
     internal static bool IsCompactTool(string name) => name is
         "workspace_status" or "workspace_select" or "workspace_list" or "project_context" or
         "text_search" or "filename_search" or "read_context" or "apply_patch" or
-        "replace_range" or "job_start" or "job_events" or "job_status" or
+        "replace_range" or "job_start" or "job_events" or "job_status" or "job_list" or
         "execute_once" or "operation_status" or "git_status" or "git_diff" or
         "workflow_run" or "tool_discover" or "tool_read" or
-        "run_command" or "read_file" or "read_log" or "job_cancel" or
+        "run_command" or "read_file" or "read_log" or "tail_log" or "job_cancel" or
+        "unity_editor_status" or "unity_script" or
         "create_file" or "symbol_search" or "git_commit" or "artifact_upload" or "artifact_read" or "artifact_import";
 
     public static IEnumerable<ToolDefinition> Create(ToolRegistry registry)

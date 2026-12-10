@@ -182,7 +182,9 @@ public sealed class ModernMcpAndJobResilienceTests
         using var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var tools = JsonNode.Parse(await response.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray();
-        Assert.Equal(29, tools.Count);
+        Assert.Equal(33, tools.Count);
+        foreach (var name in new[] { "job_list", "tail_log", "unity_editor_status", "unity_script" })
+            Assert.Contains(tools, t => t?["name"]?.GetValue<string>() == name);
         var import = Assert.Single(tools, t => t?["name"]?.GetValue<string>() == "artifact_import")!;
         Assert.Equal("files", import["_meta"]!["openai/fileParams"]![0]!.GetValue<string>());
         var fileSchema = import["inputSchema"]!["properties"]!["files"]!["items"]!;
@@ -201,9 +203,42 @@ public sealed class ModernMcpAndJobResilienceTests
         Assert.Equal("read_only_required", refused.ErrorCode);
     }
 
+    [Fact]
+    public async Task DefaultCatalogIsCompactForModernAndFullForLegacy()
+    {
+        await using var sb = await TestSandbox.CreateAsync();
+        using var client = sb.CreateClient();
+        using var modernRequest = Post(Request("tools/list"));
+        using var modernResponse = await client.SendAsync(modernRequest);
+        modernResponse.EnsureSuccessStatusCode();
+        var modern = JsonNode.Parse(await modernResponse.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray();
+
+        using var init = await client.PostAsync("mcp", TestSandbox.JsonBody(new
+        {
+            jsonrpc = "2.0", id = 1, method = "initialize",
+            @params = new { protocolVersion = "2025-06-18", capabilities = new { },
+                clientInfo = new { name = "legacy-catalog-test", version = "1" } }
+        }));
+        init.EnsureSuccessStatusCode();
+        using var legacyRequest = new HttpRequestMessage(HttpMethod.Post, "mcp")
+        {
+            Content = TestSandbox.JsonBody(new { jsonrpc = "2.0", id = 2, method = "tools/list" })
+        };
+        legacyRequest.Headers.Add("Mcp-Session-Id", init.Headers.GetValues("Mcp-Session-Id").Single());
+        using var legacyResponse = await client.SendAsync(legacyRequest);
+        legacyResponse.EnsureSuccessStatusCode();
+        var legacy = JsonNode.Parse(await legacyResponse.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray();
+
+        Assert.Contains(modern, t => t?["name"]?.GetValue<string>() == "tool_discover");
+        Assert.DoesNotContain(modern, t => t?["name"]?.GetValue<string>() == "inspect_type");
+        Assert.Contains(legacy, t => t?["name"]?.GetValue<string>() == "inspect_type");
+        Assert.True(modern.Count < legacy.Count);
+    }
+
     [Theory]
     [InlineData("text")]
     [InlineData("structured")]
+    [InlineData("auto")]
     public async Task CompactResultModePreservesFullSourceExactlyOnce(string mode)
     {
         await using var sb = await TestSandbox.CreateAsync(cfg => cfg.Integrations.McpResultMode = mode);

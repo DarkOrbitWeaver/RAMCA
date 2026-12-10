@@ -15,6 +15,16 @@ public sealed record LogSliceResult(
     bool WasCapTruncated,
     string Content);
 
+public sealed record WorkspaceLogTail(
+    int ReturnedLines,
+    long SnapshotBytes,
+    int ScannedBytes,
+    bool OlderBytesOmitted,
+    bool OutputClipped,
+    bool LastLineTerminated,
+    string Encoding,
+    string Content);
+
 /// <summary>
 /// Disk-backed streaming command log writer and paginated line-range reader.
 /// Never loads full command outputs into memory.
@@ -32,6 +42,102 @@ public sealed class LogStore
         _db = db;
         _credentials = credentials;
         _retention = retention;
+    }
+
+    public string FormatCommandLabel(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return "";
+        return new string(_credentials.Redact(label).Select(c => char.IsControl(c) ? ' ' : c)
+            .Take(120).ToArray()).Trim();
+    }
+
+    public WorkspaceLogTail ReadWorkspaceTail(string fullPath, int maxLines, int maxBytes, string? contains, CancellationToken ct)
+    {
+        maxLines = Math.Clamp(maxLines, 1, 200);
+        maxBytes = Math.Clamp(maxBytes, 1024, 65536);
+
+        using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete, 4096);
+        long snapshotBytes = stream.Length;
+        Span<byte> header = stackalloc byte[3];
+        int headerBytes = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+        Encoding encoding = new UTF8Encoding(false, true);
+        int bomBytes = 0;
+        if (headerBytes >= 3 && header[0] == 0xEF && header[1] == 0xBB && header[2] == 0xBF)
+        {
+            bomBytes = 3;
+        }
+        else if (headerBytes >= 2 && ((header[0] == 0xFF && header[1] == 0xFE) ||
+                                    (header[0] == 0xFE && header[1] == 0xFF)))
+        {
+            encoding = new UnicodeEncoding(header[0] == 0xFE, true, true);
+            bomBytes = 2;
+        }
+
+        long start = Math.Max(bomBytes, snapshotBytes - maxBytes);
+        if (encoding is UnicodeEncoding && (start - bomBytes) % 2 != 0)
+            start++;
+        stream.Position = start;
+        var bytes = new byte[(int)Math.Max(0, snapshotBytes - start)];
+        int read = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
+        ct.ThrowIfCancellationRequested();
+
+        // A byte-limited window can start inside a UTF-8 character or UTF-16 surrogate pair.
+        int skip = 0;
+        if (start > bomBytes)
+        {
+            if (encoding is UTF8Encoding)
+            {
+                while (skip < read && (bytes[skip] & 0xC0) == 0x80) skip++;
+            }
+            else if (read >= 2)
+            {
+                byte high = header[0] == 0xFE ? bytes[0] : bytes[1];
+                if (high is >= 0xDC and <= 0xDF) skip = 2;
+            }
+        }
+
+        var chars = new char[read - skip];
+        int length = encoding.GetDecoder().GetChars(bytes.AsSpan(skip, read - skip), chars, flush: false);
+        var tail = new string(chars, 0, length);
+        bool lastLineTerminated = tail.EndsWith('\n') || tail.EndsWith('\r');
+        bool clipped = read < bytes.Length;
+        if (start > bomBytes)
+        {
+            // Omit the leading fragment; it is not a complete log line.
+            int firstBreak = tail.IndexOf('\n');
+            tail = firstBreak < 0 ? "" : tail[(firstBreak + 1)..];
+        }
+
+        var lines = tail.Split('\n');
+        var result = new List<string>(Math.Min(lines.Length, maxLines));
+        int charsRemaining = Math.Clamp(_retention.MaxToolOutputChars, 256, 20000);
+        for (int i = lines.Length - 1; i >= 0; i--)
+        {
+            ct.ThrowIfCancellationRequested();
+            string line = lines[i].TrimEnd('\r');
+            if (i == lines.Length - 1 && line.Length == 0) continue;
+            if (!string.IsNullOrEmpty(contains) && !line.Contains(contains, StringComparison.OrdinalIgnoreCase)) continue;
+            if (result.Count >= maxLines || charsRemaining <= 0)
+            {
+                clipped = true;
+                break;
+            }
+
+            line = _credentials.Redact(line);
+            if (line.Length > charsRemaining)
+            {
+                result.Add(line[..charsRemaining]);
+                clipped = true;
+                break;
+            }
+            result.Add(line);
+            charsRemaining -= line.Length + 1;
+        }
+
+        result.Reverse();
+        return new WorkspaceLogTail(result.Count, snapshotBytes, read, start > bomBytes,
+            clipped, lastLineTerminated, encoding.WebName, string.Join("\n", result));
     }
 
     public StreamingLogWriter OpenWriter(string execId, string sessionId, string category)

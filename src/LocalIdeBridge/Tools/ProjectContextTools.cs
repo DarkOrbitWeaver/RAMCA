@@ -18,7 +18,7 @@ public static class ProjectContextTools
         yield return new ToolDefinition(
             Name: "project_context",
             Category: "code_intel",
-            Description: "Project orientation: Git state, manifests, recipes, tree and optional durable handoff. Pass ifVersion to skip unchanged context.",
+            Description: "Project orientation: version-control state, manifests, recipes, tree and optional durable handoff. Pass ifVersion to skip unchanged context.",
             IsReadOnly: true, IsIdempotent: true, SideEffects: "None.",
             Parameters:
             [
@@ -75,6 +75,7 @@ public static class ProjectContextTools
                     ["gitBranch"] = status?["gitBranch"]?.DeepClone(),
                     ["dirtyFileCount"] = status?["modifiedOrUntrackedCount"]?.DeepClone(),
                     ["isGitRepository"] = status?["isGitRepository"]?.DeepClone(),
+                    ["versionControl"] = status?["versionControl"]?.DeepClone(),
                     ["sessionId"] = ctx.SessionId,
                     ["solutions"] = Take(projectInfo, "solutions", maxProjects),
                     ["projects"] = Take(projectInfo, "projects", maxProjects),
@@ -151,10 +152,13 @@ public static class ProjectContextTools
                     return ToolResult.Ok("Project context unchanged.", new { contextVersion = version, unchanged = true });
                 payload["contextVersion"] = version;
                 payload["unchanged"] = false;
+                var versionControl = status?["versionControl"];
+                var provider = versionControl?["provider"]?.ToString() ?? "unknown";
+                var versionLabel = provider == "git" ? status?["gitBranch"]?.ToString() ?? "git" : provider;
+                var pending = versionControl?["pendingCount"]?.ToString() ?? "unknown";
                 return ToolResult.Ok(
                     (resumeOnly ? "Project resume: " : "Project context: ") +
-                    $"{(status?["gitBranch"]?.ToString() ?? "unknown")} · " +
-                    $"{payload["dirtyFileCount"]?.ToString() ?? "unknown"} changed · " +
+                    $"{versionLabel} · {pending} pending · " +
                     (resumeOnly ? "bounded recovery evidence" : $"{(payload["projects"] as JsonArray)?.Count ?? 0} projects") +
                     (errors.Count > 0 ? $" ({errors.Count} partial errors)." : "."),
                     payload);
