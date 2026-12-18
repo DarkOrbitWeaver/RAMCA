@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LocalIdeBridge.Core;
+using LocalIdeBridge.Protocols;
 
 namespace LocalIdeBridge.Tools;
 
@@ -14,7 +15,6 @@ public static class DiscoveryTools
         "execute_once" or "operation_status" or "git_status" or "git_diff" or
         "workflow_run" or "tool_discover" or "tool_read" or
         "run_command" or "read_file" or "read_log" or "tail_log" or "job_cancel" or
-        "unity_editor_status" or "unity_script" or
         "create_file" or "symbol_search" or "git_commit" or "artifact_upload" or "artifact_read" or "artifact_import";
 
     public static IEnumerable<ToolDefinition> Create(ToolRegistry registry)
@@ -36,8 +36,11 @@ public static class DiscoveryTools
                 if (query.Length > 128) throw new ArgumentException("Query exceeds 128 characters.");
                 var offset = Math.Clamp(args.OptionalInt("offset", 0), 0, registry.All.Count);
                 var limit = Math.Clamp(args.OptionalInt("limit", 8), 1, 20);
-                var exact = query.Length == 0 ? null : registry.Find(query);
-                var matches = exact is not null ? new ToolDefinition[] { exact } : registry.All.Where(t =>
+                var access = UniversalAgentAccess.Current;
+                var available = registry.All.Where(t => access is null || access.AllowsForConnection(t)).ToArray();
+                var exact = query.Length == 0 ? null : available.FirstOrDefault(t =>
+                    t.Name.Equals(query, StringComparison.OrdinalIgnoreCase));
+                var matches = exact is not null ? new ToolDefinition[] { exact } : available.Where(t =>
                     query.Length == 0 || t.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                     t.Category.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                     t.Description.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -52,7 +55,7 @@ public static class DiscoveryTools
                         ["description"] = tool.Description, ["readOnly"] = tool.IsReadOnly,
                         ["idempotent"] = tool.IsIdempotent
                     };
-                    if (includeSchemas) item["inputSchema"] = tool.BuildJsonSchema();
+                    if (includeSchemas) item["inputSchema"] = access?.SchemaFor(tool) ?? tool.BuildJsonSchema();
                     items.Add(item);
                 }
                 var data = new JsonObject { ["tools"] = items, ["total"] = matches.Length };

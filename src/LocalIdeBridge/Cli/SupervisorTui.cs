@@ -363,8 +363,15 @@ public sealed class SupervisorTui
                     _statusBanner = "Select a trusted workspace before sharing.";
                     break;
                 }
+                string[]? selected = null;
+                if (key.Modifiers.HasFlag(ConsoleModifiers.Control) && key.Modifiers.HasFlag(ConsoleModifiers.Alt))
+                {
+                    selected = PromptPublicWorkspaceScope();
+                    if (selected is null) break;
+                    workspace = selected[0];
+                }
                 _statusBanner = "Preparing universal HTTPS connection (first use downloads verified cloudflared)...";
-                _universalAction = CopyUniversalAsync(workspace, !key.Modifiers.HasFlag(ConsoleModifiers.Alt));
+                _universalAction = CopyUniversalAsync(workspace, !key.Modifiers.HasFlag(ConsoleModifiers.Alt), selected);
                 break;
             }
             case ConsoleKey.V:
@@ -418,12 +425,40 @@ public sealed class SupervisorTui
         return false;
     }
 
-    private async Task CopyUniversalAsync(string workspace, bool collaborative)
+    private string[]? PromptPublicWorkspaceScope()
+    {
+        var entries = _host.Config.TrustedWorkspaces.Where(w => Directory.Exists(w.Path)).ToArray();
+        Console.Write("\x1b[?25h\x1b[2J\x1b[H");
+        try
+        {
+            Console.WriteLine("Authorize workspaces for a temporary solo key. Each selected project may be read and modified.");
+            for (int i = 0; i < entries.Length; i++) Console.WriteLine($"{i + 1}. {entries[i].Name}: {entries[i].Path}");
+            Console.Write("Enter comma-separated numbers, 'all', or blank to cancel: ");
+            var input = Console.ReadLine()?.Trim();
+            if (string.IsNullOrWhiteSpace(input)) return null;
+            var indices = new HashSet<int>();
+            if (input.Equals("all", StringComparison.OrdinalIgnoreCase))
+                for (int i = 0; i < entries.Length; i++) indices.Add(i);
+            else
+                foreach (var part in input.Split(','))
+                {
+                    if (!int.TryParse(part.Trim(), out int n) || n < 1 || n > entries.Length) return null;
+                    indices.Add(n - 1);
+                }
+            var selected = indices.Order().Select(i => entries[i].Path).ToArray();
+            if (selected.Length == 0) return null;
+            Console.Write($"Authorize these {selected.Length} project(s)? Type yes: ");
+            return Console.ReadLine()?.Trim() == "yes" ? selected : null;
+        }
+        finally { Console.Write("\x1b[?25l"); }
+    }
+
+    private async Task CopyUniversalAsync(string workspace, bool collaborative, string[]? selected = null)
     {
         UniversalConnection? connection = null;
         try
         {
-            connection = await _host.Universal.ShareAsync(workspace, collaborative: collaborative).ConfigureAwait(false);
+            connection = await _host.Universal.ShareAsync(workspace, collaborative: collaborative, authorizedWorkspaces: selected).ConfigureAwait(false);
             if (!connection.Access.IsActive) return;
             var (ok, _) = ConnectionInstructions.TryCopyToClipboard(connection.Instructions);
             if (!ok)
@@ -774,7 +809,7 @@ public sealed class SupervisorTui
 
         Line(Style(new string('─', Math.Max(1, w - 1)), UiTone.Muted));
         Line(Style("[Up/Down] Select  [PgUp/PgDn] Page  [Enter] Details  [Esc] Back", UiTone.Muted));
-        Line($"[C] ChatGPT  [I] Agent ({_host.Universal.ActiveSessionCount}) [Alt+I] Solo  [V] Revoke  [E] Endpoint  [K] Key  [R] Rotate");
+        Line($"[C] ChatGPT  [I] Agent ({_host.Universal.ActiveSessionCount}) [Alt+I] Solo  [Ctrl+Alt+I] Scoped solo  [V] Revoke  [E] Endpoint  [K] Key  [R] Rotate");
         Line(_activeTab == ViewTab.Board
             ? "[B] Views [C] Room [J] Invite [T] Task [M] Steer [L] Pin [X] Unpin [Q] Quit"
             : "[W] View [A] Add [U] Re-enable [S] Session [P] Pause [N] Note [Q] Quit");

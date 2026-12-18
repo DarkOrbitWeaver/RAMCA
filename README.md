@@ -67,7 +67,7 @@ Press **I** in the running supervisor to copy an authenticated public HTTPS conn
 4. In the supervisor TUI:
    - Press **`E`** to copy the MCP endpoint URL.
    - Press **`K`** to copy the secret access key (masked on screen by default).
-   - Press **`I`** to start and copy a universal public HTTPS connection prompt with a temporary workspace key.
+   - Press **`I`** to invite a team, **`Alt+I`** for one-workspace solo access, or **`Ctrl+Alt+I`** to explicitly authorize selected trusted workspaces for a solo agent.
    - Press **`V`** to revoke universal access, or **`Shift+I`** for local instructions without credentials.
 5. Configure your compatible MCP, HTTP, or CLI agent and start working. Press **`Q`** at any time to stop the listener and clean up all owned processes.
 

@@ -91,6 +91,49 @@ internal static class Dialogs
         return form.ShowDialog(owner) == DialogResult.OK;
     }
 
+    internal static string[]? ChoosePublicWorkspaceScope(IWin32Window owner, WorkbenchHost host, string primary)
+    {
+        var entries = host.Config.TrustedWorkspaces.Where(w => Directory.Exists(w.Path)).ToArray();
+        using var form = Window("Solo invitation · workspace access", new Size(740, 460));
+        var rows = Theme.Rows(64, -1, 56);
+        rows.Padding = new Padding(18, 14, 18, 12);
+        form.Controls.Add(rows);
+        var heading = Theme.Flow(true);
+        heading.Controls.Add(Theme.Label("Authorize workspaces", false, Theme.Heading));
+        heading.Controls.Add(Theme.Label("This temporary key can read and modify each checked project. Select only what this agent needs.", true));
+        rows.Controls.Add(heading, 0, 0);
+
+        var list = new CheckedListBox
+        {
+            Dock = DockStyle.Fill, CheckOnClick = true, BackColor = Theme.Base,
+            ForeColor = Theme.Text, Font = Theme.Body, IntegralHeight = false, HorizontalScrollbar = true
+        };
+        foreach (var entry in entries)
+            list.Items.Add(entry.Name + "  —  " + entry.Path,
+                string.Equals(WorkspaceGuard.NormalizeRoot(entry.Path), primary, StringComparison.OrdinalIgnoreCase));
+        rows.Controls.Add(list, 0, 1);
+
+        var actions = Theme.Flow();
+        actions.Dock = DockStyle.Fill;
+        actions.Controls.Add(Theme.Button("Select all", () =>
+        {
+            for (int i = 0; i < list.Items.Count; i++) list.SetItemChecked(i, true);
+        }, "", ButtonKind.Secondary));
+        string[]? selected = null;
+        actions.Controls.Add(Theme.Button("Copy invitation", () =>
+        {
+            var paths = list.CheckedIndices.Cast<int>().Select(i => entries[i].Path).ToArray();
+            if (paths.Length == 0) return;
+            selected = paths;
+            form.DialogResult = DialogResult.OK;
+        }, "check", ButtonKind.Warning));
+        var cancel = Theme.Button("Cancel", () => { form.DialogResult = DialogResult.Cancel; }, "", ButtonKind.Ghost);
+        actions.Controls.Add(cancel);
+        form.CancelButton = cancel;
+        rows.Controls.Add(actions, 0, 2);
+        return form.ShowDialog(owner) == DialogResult.OK ? selected : null;
+    }
+
     internal static string? Ask(IWin32Window owner, string title, string label, string initial, int max, bool multiline = false, bool allowEmpty = false)
     {
         var values = FieldsCore(owner, title, !allowEmpty, [(label, initial, max, multiline)]);
@@ -514,6 +557,9 @@ internal sealed class ConnectionDialog:Form
             "Give one assistant the approved development tools without managing a team.",
             "Copy invite", () => Share(false), ButtonKind.Secondary,
             "Verified HTTPS invitation with a temporary key (Ctrl+Shift+I)", NeedWorkspace);
+        Option("team", Tone.Warning, "Multi-workspace solo",
+            "Choose exactly which trusted projects the temporary key may access.",
+            "Choose…", ShareScoped, ButtonKind.Secondary, "The selected scope is fixed until revocation or expiry.", NeedWorkspace);
 
         options.Controls.Add(Theme.Section("Local clients"));
         Option("file", Tone.Neutral, "Local setup instructions",
@@ -638,7 +684,14 @@ internal sealed class ConnectionDialog:Form
         stateIcon.Set(Theme.ToneIcon(tone), tone);
     }
 
-    private async void Share(bool collaborative)
+    private void ShareScoped()
+    {
+        if (workspace is null || busy) return;
+        if (Dialogs.ChoosePublicWorkspaceScope(this, host, workspace) is { Length: > 0 } selected)
+            Share(false, selected);
+    }
+
+    private async void Share(bool collaborative, string[]? selected = null)
     {
         if (workspace is null || busy)
         {
@@ -648,7 +701,8 @@ internal sealed class ConnectionDialog:Form
         await Run(async () =>
         {
             SetState("Preparing and verifying the public HTTPS endpoint…", Tone.Accent);
-            var connection = await host.Universal.ShareAsync(workspace, cancel.Token, collaborative, roomName);
+            var primary = selected?.First() ?? workspace;
+            var connection = await host.Universal.ShareAsync(primary, cancel.Token, collaborative, roomName, selected);
             try
             {
                 cancel.Token.ThrowIfCancellationRequested();

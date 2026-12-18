@@ -7,13 +7,16 @@ using LocalIdeBridge.Tools;
 
 namespace LocalIdeBridge.Protocols;
 
-/// <summary>A temporary, memory-only capability for one trusted workspace. The ambient
+/// <summary>A temporary, memory-only capability for explicitly authorized trusted workspaces. The ambient
 /// scope flows into nested registry calls, execute-once operations and Task.Run jobs.
 /// This is a tool-level boundary, not an OS sandbox for approved executables.</summary>
 public sealed class UniversalAgentAccess
 {
     private static readonly AsyncLocal<UniversalAgentAccess?> Ambient = new();
     private readonly byte[] _hash;
+    private readonly AsyncLocal<string?> _requestWorkspace = new();
+    private static readonly StringComparer WorkspaceComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     private readonly CancellationTokenSource _revoked = new();
     private readonly object _gate = new();
     private readonly HashSet<string> _logs = new(StringComparer.Ordinal);
@@ -97,7 +100,28 @@ public sealed class UniversalAgentAccess
         if(a is null||!IsActive)return null;
         return a.Store.PendingNotice(a.Room,a.Agent.Id,a.Credential);
     }
-    public string ExecutionWorkspace => AgentCandidates.CurrentRoot ?? Workspace;
+    public string ExecutionWorkspace => AgentCandidates.CurrentRoot ?? _requestWorkspace.Value ?? Workspace;
+    public IReadOnlyList<string> AuthorizedWorkspaces { get; }
+    public bool IsMultiWorkspace => AuthorizedWorkspaces.Count > 1;
+    public bool AllowsWorkspace(string root) => AuthorizedWorkspaces.Contains(WorkspaceGuard.NormalizeRoot(root), WorkspaceComparer);
+
+    // Only the authenticated gateway may choose a root. Nested tool calls and
+    // background jobs inherit this async execution scope; they cannot redirect it.
+    internal IDisposable EnterExecutionWorkspace(string root)
+    {
+        if (!AllowsWorkspace(root) && !CanUseCandidate(root))
+            throw new UnauthorizedAccessException("Workspace is not authorized by this invitation.");
+        var previous = _requestWorkspace.Value;
+        _requestWorkspace.Value = WorkspaceGuard.NormalizeRoot(root);
+        return new WorkspaceScope(_requestWorkspace, previous);
+    }
+
+    private sealed class WorkspaceScope(AsyncLocal<string?> current, string? previous) : IDisposable
+    {
+        public void Dispose() => current.Value = previous;
+    }
+
+    internal static bool IsWorkspaceIndependent(string toolName) => toolName is "workspace_list" or "tool_discover";
     public bool CanUseCandidate(string root)=>Collaborative && AgentCandidates.CanUse(root,this);
     public bool MatchesExecutionWorkspace(string? root)=>root is not null &&
         string.Equals(WorkspaceGuard.NormalizeRoot(root),ExecutionWorkspace,
@@ -134,9 +158,14 @@ public sealed class UniversalAgentAccess
     public CancellationToken Cancellation => _revoked.Token;
     public bool IsActive => !_revoked.IsCancellationRequested && DateTimeOffset.UtcNow < ExpiresUtc;
 
-    private UniversalAgentAccess(string workspace, string key, TimeSpan? lifetime, bool collaborative,string roomName="Engineering")
+    private UniversalAgentAccess(string workspace, string key, TimeSpan? lifetime, bool collaborative,string roomName="Engineering", IReadOnlyCollection<string>? authorizedWorkspaces = null)
     {
         Workspace = WorkspaceGuard.NormalizeRoot(workspace);
+        var roots = (authorizedWorkspaces ?? [Workspace]).Select(WorkspaceGuard.NormalizeRoot)
+            .Distinct(WorkspaceComparer).ToArray();
+        if (!roots.Contains(Workspace, WorkspaceComparer) || collaborative && roots.Length != 1)
+            throw new ArgumentException("A collaborative invitation must remain bound to one workspace; the primary must be authorized.");
+        AuthorizedWorkspaces = Array.AsReadOnly(roots);
         Collaborative = collaborative;
         RoomName=roomName;
         _hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
@@ -144,11 +173,11 @@ public sealed class UniversalAgentAccess
         if(lifetime is { } expiry) _revoked.CancelAfter(expiry);
     }
 
-    public static (UniversalAgentAccess Access, string Key) Create(string workspace, TimeSpan lifetime, bool collaborative = false,string roomName="Engineering")
+    public static (UniversalAgentAccess Access, string Key) Create(string workspace, TimeSpan lifetime, bool collaborative = false,string roomName="Engineering", IReadOnlyCollection<string>? authorizedWorkspaces = null)
     {
         // Use the existing redaction prefix. Never persist or log the plaintext.
         string key = "lib_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        return (new UniversalAgentAccess(workspace, key, lifetime, collaborative,roomName), key);
+        return (new UniversalAgentAccess(workspace, key, lifetime, collaborative,roomName,authorizedWorkspaces), key);
     }
 
     public bool Verify(string? key) => IsActive && key is { Length: 68 } &&
@@ -186,7 +215,7 @@ public sealed class UniversalAgentAccess
 
     public static bool Allows(ToolDefinition tool) => tool.Name switch
     {
-        "workspace_status" or "project_context" or "tool_read" or
+        "workspace_list" or "workspace_status" or "project_context" or "tool_discover" or "tool_read" or
         "job_start" or "job_status" or "job_events" or "job_result_slice" or "job_cancel" or
         "execute_once" or "operation_status" or "workflow_run" or "workflow_status" or
         "workflow_cancel" or "read_log" => true,
@@ -275,6 +304,12 @@ public sealed class UniversalAgentAccess
     public JsonObject SchemaFor(ToolDefinition tool)
     {
         var schema = tool.BuildJsonSchema();
+        if (IsMultiWorkspace && !IsWorkspaceIndependent(tool.Name))
+            schema["properties"]!.AsObject()["workspace"] = new JsonObject
+            {
+                ["type"] = "string",
+                ["description"] = "Explicit authorized workspace alias or full path; required unless X-RAMCA-Workspace is supplied."
+            };
         if (Collaborative && tool.Category == "board")
         {
             foreach (var field in new[] { "roomId", "agentId", "credential" })

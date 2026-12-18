@@ -14,7 +14,7 @@ Double-click Build.cmd or run .\\build.ps1. Both executables are installed in th
 
 The header's Public control turns temporary public invitations off or on. Turning it off rejects new public authentication, revokes every existing public key, cancels their access scopes, stops the public listener and tunnel, and saves the preference. Turning it back on permits new invitations; it never restores revoked keys. The private ChatGPT tunnel and local owner clients remain separate. Previously completed work cannot be recalled.
 
-The overflow menu's Manage public invitations action opens the active invitation manager: project, mode or attached agent, expiry, and last admitted request. Last request includes verification and is not proof that an AI chat is connected. Plaintext keys are never shown or recoverable there. Revoke one key without disrupting other invitations.
+The Invite menu offers a single-project team or solo invitation and a multi-workspace solo option. The latter requires the owner to check the exact projects to authorize; Select all includes only the currently listed projects. Future additions require a fresh invitation. The overflow menu's Manage public invitations action opens the active invitation manager: authorized projects, mode or attached agent, expiry, and last admitted request. Last request includes verification and is not proof that an AI chat is connected. Plaintext keys are never shown or recoverable there. Revoke one key without disrupting other invitations.
 
 Pause writes is independent: it refuses new mutating tool calls across the host, while reads and recovery actions (undo and cancellation) remain available. Work already running may finish. It is not a network disconnect.
 

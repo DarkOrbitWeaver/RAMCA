@@ -49,7 +49,7 @@ public static class WorkspaceTools
         yield return new ToolDefinition(
             Name: "workspace_list",
             Category: "workspace",
-            Description: "Lists trusted workspace aliases and paths. The active marker is the supervisor view, not a chat's execution target.",
+            Description: "Lists trusted workspace aliases and paths (only those authorized by a public invitation). The active marker is not a persistent chat selection.",
             IsReadOnly: true,
             IsIdempotent: true,
             SideEffects: "None.",
@@ -58,7 +58,8 @@ public static class WorkspaceTools
             {
                 var active = ctx.WorkspaceRoot ?? guard.ActiveWorkspace;
                 var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                var items = config.TrustedWorkspaces.Select(w =>
+                var access = UniversalAgentAccess.Current;
+                var items = config.TrustedWorkspaces.Where(w => access is null || access.AllowsWorkspace(w.Path)).Select(w =>
                 {
                     var norm = WorkspaceGuard.NormalizeRoot(w.Path);
                     return new

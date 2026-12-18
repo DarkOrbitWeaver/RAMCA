@@ -428,6 +428,7 @@ internal sealed partial class MainWindow:Form
         var menu=Theme.Menu(
             new MenuEntry("Team invitation","team",()=>_=QuickShare(true),"Ctrl+I",Tip:"Named identity on the shared board: chat, tasks, journaled edits, builds and private candidates. Shell needs the Director's approval."),
             new MenuEntry("Solo invitation","user",()=>_=QuickShare(false),"Ctrl+Shift+I",Tip:"Direct workspace tools without the board. Best for a single helper."),
+            new MenuEntry("Multi-workspace solo…","team",()=>_=QuickShareScoped(),Tip:"Explicitly authorize selected trusted workspaces, including all currently trusted projects if needed."),
             MenuEntry.Separator,
             new MenuEntry("All connection options…","connect",OpenConnections,"Ctrl+Shift+K",Tip:"Local MCP, private tunnel, owner key and revocation."));
         button=Theme.Button(text,()=>menu.Show(button!,new Point(0,button!.Height+2)),"invite",ButtonKind.Primary,
@@ -443,12 +444,18 @@ internal sealed partial class MainWindow:Form
         button.Dropdown=true;button.Disposed+=(_,_)=>menu.Dispose();
         return button;
     }
-    private async Task QuickShare(bool collaborative)
+    private async Task QuickShareScoped()
+    {
+        if (host is null || snapshot.Workspace is not { } workspace) { SetStatus("Select a trusted workspace first.", Tone.Warning); return; }
+        if (Dialogs.ChoosePublicWorkspaceScope(this, Host, workspace) is { Length: > 0 } selected)
+            await QuickShare(false, selected);
+    }
+    private async Task QuickShare(bool collaborative, string[]? selected = null)
     {
         await RunAction(async()=>{
             var ws=RequireWorkspace();
             SetStatus("Preparing and verifying an authenticated HTTPS invitation…",Tone.Accent);
-            var invitation=await Host.Universal.ShareAsync(ws,lifetime.Token,collaborative,snapshot.Room?.Name??"Engineering");
+            var invitation=await Host.Universal.ShareAsync(selected?.First()??ws,lifetime.Token,collaborative,snapshot.Room?.Name??"Engineering",selected);
             try{Clipboard.SetText(invitation.Instructions);}
             catch{invitation.Access.Revoke();throw;}
             Notify((collaborative?"Team":"Solo")+" invitation copied. Paste it privately into an HTTP-capable AI chat.",Tone.Success);

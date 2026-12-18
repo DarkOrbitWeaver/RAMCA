@@ -29,7 +29,7 @@ internal sealed class PublicKeysDialog : Form
         status.AutoSize=false;status.Dock=DockStyle.Fill;rows.Controls.Add(status,0,1);
         list=new DataList<PublicInvitationInfo>(x=>[
             x.Username??(x.Collaborative?"Unclaimed team":"Solo"),
-            Path.GetFileName(x.Workspace),x.ExpiresUtc.ToLocalTime().ToString("g"),
+            x.AuthorizedWorkspaces.Count > 1 ? $"{x.AuthorizedWorkspaces.Count} projects" : Path.GetFileName(x.Workspace),x.ExpiresUtc.ToLocalTime().ToString("g"),
             x.LastRequestUtc?.ToLocalTime().ToString("g")??"None"
         ],("Invitation / agent",190),("Project",170),("Expires",160),("Last request",160));
         list.EmptyText="No active public keys";list.EmptyHint="New invitations appear here. Revoked or expired keys cannot be used.";
@@ -70,7 +70,7 @@ internal sealed class PublicKeysDialog : Form
         if(displayed==item&&detail.Text.Length>0)return;
         displayed=item;
         detail.Text=item is null?"Keys are never displayed or recovered here. Turning access off revokes all keys; enabling it does not restore them.":
-            $"Invitation ID: {item.Id}\nProject: {item.Workspace}\nMode: {(item.Collaborative?"Team · "+item.RoomName:"Solo")}   |   Created: {item.CreatedUtc.ToLocalTime():g}\nLast request includes invitation verification; it does not prove an AI chat is active.";
+            $"Invitation ID: {item.Id}\nAuthorized projects: {string.Join(", ", item.AuthorizedWorkspaces)}\nMode: {(item.Collaborative?"Team · "+item.RoomName:"Solo")}   |   Created: {item.CreatedUtc.ToLocalTime():g}\nLast request includes invitation verification; it does not prove an AI chat is active.";
     }
 
     private void RevokeSelected()

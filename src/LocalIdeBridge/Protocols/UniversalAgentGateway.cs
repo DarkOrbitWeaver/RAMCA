@@ -16,7 +16,7 @@ namespace LocalIdeBridge.Protocols;
 
 public sealed record UniversalConnection(string Instructions, UniversalAgentAccess Access);
 public sealed record PublicInvitationInfo(string Id, string Workspace, bool Collaborative, string RoomName,
-    string? Username, DateTimeOffset CreatedUtc, DateTimeOffset ExpiresUtc, DateTimeOffset? LastRequestUtc);
+    string? Username, DateTimeOffset CreatedUtc, DateTimeOffset ExpiresUtc, DateTimeOffset? LastRequestUtc, IReadOnlyList<string> AuthorizedWorkspaces);
 
 /// <summary>On-demand HTTP-only listener. The public tunnel never forwards to
 /// the normal MCP/HTTP listener, and never accepts the permanent RAMCA key.</summary>
@@ -57,7 +57,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
 
     public PublicInvitationInfo[] ListActiveInvitations()
     {
-        lock (_gate) return _sessions.Where(s=>s.IsActive).Select(s=>new PublicInvitationInfo(s.Id,s.Workspace,s.Collaborative,s.RoomName,s.Username,s.CreatedUtc,s.ExpiresUtc,s.LastRequestUtc)).ToArray();
+        lock (_gate) return _sessions.Where(s=>s.IsActive).Select(s=>new PublicInvitationInfo(s.Id,s.Workspace,s.Collaborative,s.RoomName,s.Username,s.CreatedUtc,s.ExpiresUtc,s.LastRequestUtc,s.AuthorizedWorkspaces)).ToArray();
     }
 
     public bool RevokeInvitation(string id)
@@ -110,9 +110,10 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
         get { lock (_gate) return _sessions.Count(s => s.IsActive); }
     }
 
-    public async Task<UniversalConnection> ShareAsync(string workspace, CancellationToken ct = default, bool collaborative = false,string roomName="Engineering")
+    public async Task<UniversalConnection> ShareAsync(string workspace, CancellationToken ct = default, bool collaborative = false,string roomName="Engineering", IReadOnlyCollection<string>? authorizedWorkspaces = null)
     {
         var root = _guard.ResolveTrustedWorkspace(workspace);
+        var authorizedRoots = ResolveScope(root, collaborative, authorizedWorkspaces);
         CancellationToken sharingToken;
         lock (_gate)
         {
@@ -138,7 +139,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             {
                 var endpoint = await _tunnel.StartAsync(local, token, preferHttp2: attempt > 0);
                 _publicUrl = endpoint;
-                var (access, key) = Issue(root,collaborative,roomName);
+                var (access, key) = Issue(root,collaborative,roomName,authorizedRoots);
                 issued = access;
                 try
                 {
@@ -146,7 +147,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
                     token.ThrowIfCancellationRequested();
                     if (!_tunnel.IsRunning || !access.IsActive)
                         throw new IOException("Quick Tunnel ended during verification.");
-                    return new UniversalConnection(ConnectionInstructions.BuildUniversalInstructions(endpoint, root, key, access.ExpiresUtc, collaborative)+(collaborative?"\nBoard room: "+access.RoomName+" (bound by the server).":""), access);
+                    return new UniversalConnection(ConnectionInstructions.BuildUniversalInstructions(endpoint, root, key, access.ExpiresUtc, collaborative, access.AuthorizedWorkspaces)+(collaborative?"\nBoard room: "+access.RoomName+" (bound by the server).":""), access);
                 }
                 catch (IOException) when (attempt == 0 && !token.IsCancellationRequested)
                 {
@@ -179,9 +180,10 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
 
     // Local code only, not an HTTP endpoint. Also allows deterministic testing
     // without a third-party tunnel or exposing a real workspace to the internet.
-    public (UniversalAgentAccess Access, string Key) Issue(string workspace, bool collaborative = false,string roomName="Engineering")
+    public (UniversalAgentAccess Access, string Key) Issue(string workspace, bool collaborative = false,string roomName="Engineering", IReadOnlyCollection<string>? authorizedWorkspaces = null)
     {
         var root = _guard.ResolveTrustedWorkspace(workspace);
+        var authorizedRoots = ResolveScope(root, collaborative, authorizedWorkspaces);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closed, this);
@@ -189,10 +191,20 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             _sessions.RemoveAll(s => !s.IsActive);
             if (_sessions.Count >= 16)
                 throw new InvalidOperationException("16 universal sessions are already active; press V to revoke them.");
-            var issued = UniversalAgentAccess.Create(root, TimeSpan.FromHours(12),collaborative,roomName);
+            var issued = UniversalAgentAccess.Create(root, TimeSpan.FromHours(12),collaborative,roomName,authorizedRoots);
             _sessions.Add(issued.Access);
             return issued;
         }
+    }
+
+    private string[] ResolveScope(string primary, bool collaborative, IReadOnlyCollection<string>? selected)
+    {
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        // Snapshot the owner's selection, never dynamically include later additions.
+        var roots = (selected ?? [primary]).Select(_guard.ResolveTrustedWorkspace).Distinct(comparer).ToArray();
+        if (!roots.Contains(primary, comparer) || collaborative && roots.Length != 1)
+            throw new ArgumentException("The selected scope must include its primary workspace; team invitations authorize exactly one workspace.");
+        return roots;
     }
 
     private UniversalAgentAccess? Authenticate(HttpRequest request)
@@ -259,19 +271,24 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
         app.MapGet("/api/v1/info", () =>
         {
             var session = UniversalAgentAccess.Current!;
-            return Results.Json(new { ok = true, sessionId = session.Id, workspace = session.Workspace,
+            return Results.Json(new { ok = true, sessionId = session.Id, workspace = session.Workspace, authorizedWorkspaces = session.AuthorizedWorkspaces,
+                requiresExplicitWorkspace = session.IsMultiWorkspace,
                 expiresUtc = session.ExpiresUtc, transport = "http-json", collaborative = session.Collaborative, agentId = session.AgentId, username = session.Username, roomId = session.RoomId }, AppConfig.JsonOptions);
         });
-        app.MapGet("/api/v1/tools", () =>
+        app.MapGet("/api/v1/tools", (HttpContext context) =>
         {
             var session = UniversalAgentAccess.Current!;
-            var tools = _registry.All.Where(session.AllowsForConnection).Select(t => new
+            var full = context.Request.Query["profile"] == "full";
+            var allowed = _registry.All.Where(session.AllowsForConnection).ToArray();
+            var tools = allowed.Where(t => full || DiscoveryTools.IsCompactTool(t.Name) ||
+                session.Collaborative && (t.Category == "board" || t.Name.StartsWith("agent_", StringComparison.Ordinal) || t.Name.StartsWith("candidate_", StringComparison.Ordinal)))
+                .Select(t => new
             {
                 name = t.Name, category = t.Category, description = t.Description,
                 readOnly = t.IsReadOnly, idempotent = t.IsIdempotent, sideEffects = t.SideEffects,
                 inputSchema = session.SchemaFor(t)
             }).ToArray();
-            return Results.Json(new { ok = true, count = tools.Length, tools }, AppConfig.JsonOptions);
+            return Results.Json(new { ok = true, profile = full ? "full" : "compact", count = tools.Length, total = allowed.Length, tools }, AppConfig.JsonOptions);
         });
         app.MapGet("/openapi.json", () =>
         {
@@ -329,19 +346,44 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
                 {return Error("candidate_unavailable","Candidate is not available to this identity. Check candidate_list.",403);}
             }
             using var selectedCandidate=candidateScope;
-            var workspaceHeader = context.Request.Headers["X-RAMCA-Workspace"].FirstOrDefault();
-            if (workspaceHeader is not null)
-            {
-                try
-                {
-                    if (!session.MatchesExecutionWorkspace(_guard.ResolveTrustedWorkspace(workspaceHeader)))
-                        return Error("workspace_conflict", "Connection is pinned to its original workspace.", 403);
-                }
-                catch (WorkspaceViolationException)
-                { return Error("workspace_conflict", "Connection is pinned to its original workspace.", 403); }
-            }
+            var definition = _registry.Find(toolName);
+            if (definition is null)
+                return Error("unknown_tool", "Unknown tool; use tool_discover.", 404);
+            if (!session.AllowsForConnection(definition))
+                return Error("authorization_required", "This tool is not available in this connection mode.", 403);
 
-            var result = await _registry.InvokeClientAsync(toolName, args, session.ExecutionWorkspace,
+            var header = context.Request.Headers["X-RAMCA-Workspace"];
+            if (header.Count > 1)
+                return Error("invalid_arguments", "Supply one workspace header.", 400);
+            string? requested = null;
+            if (args.TryGetPropertyValue("workspace", out var workspaceNode))
+            {
+                if (workspaceNode is not JsonValue value || !value.TryGetValue<string>(out requested) || string.IsNullOrWhiteSpace(requested))
+                    return Error("invalid_arguments", "workspace must be a nonempty trusted alias or path.", 400);
+            }
+            if (session.IsMultiWorkspace && requested is null && header.Count == 0 &&
+                !UniversalAgentAccess.IsWorkspaceIndependent(definition.Name))
+                return Error("workspace_required", "Pass an authorized workspace on every project or receipt call. Use workspace_list.", 400);
+
+            string root;
+            try
+            {
+                var bodyRoot = requested is null ? null : _guard.ResolveTrustedWorkspace(requested);
+                var headerRoot = header.Count == 0 ? null : _guard.ResolveTrustedWorkspace(header.ToString());
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (bodyRoot is not null && headerRoot is not null && !string.Equals(bodyRoot, headerRoot, comparison))
+                    return Error("workspace_conflict", "Workspace argument and transport metadata disagree. Nothing executed.", 403);
+                root = bodyRoot ?? headerRoot ?? session.ExecutionWorkspace;
+                if (session.Collaborative ? !session.MatchesExecutionWorkspace(root) : !session.AllowsWorkspace(root))
+                    return Error("workspace_conflict", "Workspace is not authorized by this invitation.", 403);
+                // Recheck the trust list even when the primary was implicit.
+                root = _guard.ResolveTrustedWorkspace(root);
+            }
+            catch (WorkspaceViolationException)
+            { return Error("workspace_conflict", "Workspace is not authorized by this invitation.", 403); }
+
+            using var executionScope = session.EnterExecutionWorkspace(root);
+            var result = await _registry.InvokeClientAsync(toolName, args, root,
                 context.Request.Headers["X-RAMCA-Operation-Id"].FirstOrDefault(), context.RequestAborted);
             if (ArtifactTransport.RawDownload(toolName, context, result) is { } raw) return raw;
             object payload=result;

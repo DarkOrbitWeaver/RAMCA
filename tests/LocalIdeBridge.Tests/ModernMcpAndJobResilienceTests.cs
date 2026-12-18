@@ -187,8 +187,8 @@ public sealed class ModernMcpAndJobResilienceTests
         using var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var tools = JsonNode.Parse(await response.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray();
-        Assert.Equal(33, tools.Count);
-        foreach (var name in new[] { "job_list", "tail_log", "unity_editor_status", "unity_script" })
+        Assert.Equal(31, tools.Count);
+        foreach (var name in new[] { "job_list", "tail_log" })
             Assert.Contains(tools, t => t?["name"]?.GetValue<string>() == name);
         var import = Assert.Single(tools, t => t?["name"]?.GetValue<string>() == "artifact_import")!;
         Assert.Equal("files", import["_meta"]!["openai/fileParams"]![0]!.GetValue<string>());
@@ -199,7 +199,7 @@ public sealed class ModernMcpAndJobResilienceTests
         foreach (var name in new[] { "run_command", "read_file", "read_log", "job_cancel", "create_file", "symbol_search", "git_commit", "artifact_upload", "artifact_read", "artifact_import" })
             Assert.Contains(tools, t => t?["name"]?.GetValue<string>() == name);
         Assert.DoesNotContain(tools, t => t?["name"]?.GetValue<string>() == "inspect_type");
-        foreach (var name in new[] { "unity_console", "unity_scenes", "unity_play_mode", "unity_capture", "unity_test", "unity_build" })
+        foreach (var name in new[] { "unity_editor_status", "unity_script", "unity_console", "unity_scenes", "unity_play_mode", "unity_capture", "unity_test", "unity_build" })
         {
             Assert.DoesNotContain(tools, t => t?["name"]?.GetValue<string>() == name);
             Assert.NotNull(sb.Host.Registry.Find(name));

@@ -89,8 +89,14 @@ public sealed class ConnectionInstructions
     }
 
     /// <summary>Contains a temporary secret; copy directly to the clipboard, never persist or log.</summary>
-    public static string BuildUniversalInstructions(string endpoint, string workspace, string key, DateTimeOffset expiresUtc, bool collaborative = false)
+    public static string BuildUniversalInstructions(string endpoint, string workspace, string key, DateTimeOffset expiresUtc, bool collaborative = false, IReadOnlyList<string>? authorizedWorkspaces = null)
     {
+        bool multi = authorizedWorkspaces is { Count: > 1 };
+        string scope = multi ? "Authorized workspaces:\n" + string.Join("\n", authorizedWorkspaces!) : "Authorized workspace: " + workspace;
+        string routing = multi
+            ? "Call workspace_list to discover authorized aliases. Include workspace on every project, job, workflow, operation and log call (or X-RAMCA-Workspace). Nested arguments inherit the outer workspace. Never switch the host default."
+            : "Workspace is pinned by the temporary key; omit workspace, or use the exact authorized workspace above.";
+        string exampleArgs = multi ? "{\"workspace\":\"<AUTHORIZED_ALIAS>\"}" : "{}";
         string modeInstructions;
         if (collaborative)
         {
@@ -123,7 +129,7 @@ public sealed class ConnectionInstructions
         }
         else
         {
-            modeInstructions = "SOLO MODE: call project_context and work directly in the authorized workspace. Coordinate with the owner if other agents are active.";
+            modeInstructions = "SOLO MODE: call workspace_list, then project_context for the intended authorized workspace. Coordinate with the owner if other agents are active.";
         }
 
         return $$"""
@@ -135,9 +141,9 @@ public sealed class ConnectionInstructions
 
         Base URL: {{endpoint}}
         HTTP API: {{endpoint}}/api/v1
-        Live tool schemas: GET {{endpoint}}/api/v1/tools
+        Compact tool catalog: GET {{endpoint}}/api/v1/tools (use tool_discover for specialist schemas)
         OpenAPI: GET {{endpoint}}/openapi.json
-        Authorized workspace: {{workspace}}
+        {{scope}}
         Temporary access key (keep secret, never echo or put in a URL): {{key}}
         Expires UTC: {{expiresUtc:O}}
 
@@ -145,16 +151,16 @@ public sealed class ConnectionInstructions
         For example, using curl (substitute the exact temporary access key above):
         curl -sS -H "Authorization: Bearer <KEY>" "{{endpoint}}/api/v1/info"
         curl -sS -H "Authorization: Bearer <KEY>" "{{endpoint}}/api/v1/tools"
-        curl -sS -X POST -H "Authorization: Bearer <KEY>" -H "Content-Type: application/json" -d '{}' "{{endpoint}}/api/v1/tools/project_context/invoke"
+        curl -sS -X POST -H "Authorization: Bearer <KEY>" -H "Content-Type: application/json" -d '{{exampleArgs}}' "{{endpoint}}/api/v1/tools/project_context/invoke"
 
-        To invoke ANY advertised tool:
+        To invoke ANY authorized core or discovered tool:
         POST {{endpoint}}/api/v1/tools/<tool_name>/invoke
         Content-Type: application/json
         Body: the tool's argument object (not JSON-RPC). Read the returned success/data/errorCode fields.
-        Workspace is pinned by the temporary key; omit workspace, or use the exact authorized workspace above.
+        {{routing}}
         Do not send the key to other services or include it in generated code, logs, or responses.
 
-        Start by actually requesting /api/v1/info and the live tool catalog.
+        Start by actually requesting /api/v1/info and the compact catalog. Discover specialist tools with tool_discover; GET /api/v1/tools?profile=full is available for explicit full-catalog imports.
         {{modeInstructions}}
         Then call project_context to orient yourself.
         For related file reads use read_context. For long operations use job_start with tool and arguments,
