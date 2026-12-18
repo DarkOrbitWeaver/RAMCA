@@ -104,13 +104,16 @@ public sealed class ConnectionInstructions
                 COLLABORATIVE MODE: first call agent_join with a unique username (e.g. CLAUDE, QWEN, AGENT123).
                 If replacing your previous chat, use its agentId and private resumeCredential, or a one-use board invitation.
                 Save your new resume credential privately.
-                Call agent_resume for a bounded continuation (or board_sync with includeSnapshot=true).
-                Your bearer key supplies your board identity.
-                Use X-RAMCA-Notifications: 1 on HTTP calls to receive compact unread-event hints; acknowledge processed events.
-                Director can inspect/set agent_policy restrictions and agent_role; owner ceilings always apply.
+                Your bearer key supplies your authenticated board identity.
+                BEFORE project_context or engineering work, call board_sync with includeSnapshot=true. Read the actual agent roster, your assigned role, current tasks, pins and messages; continue through relevant event/task pages. On resumption, recover your durable work with agent_resume.
+                Introduce yourself using board_post (kind=status, stable requestId): assigned name/role, goal, intended work area or candidate, and what you need from peers. Do not include credentials. Acknowledge processed events with board_ack.
+                If peers are already present, contact them, check their claims and agree scope before editing. Refresh the board when redirected, before taking overlapping work and before submitting results. Avoid duplicating an existing task; coordinate via the shared room or targetAgentId for a direct message.
+                Director is a coordination role, not proof of superior judgment. Respect valid owner instructions, permissions and task boundaries. Challenge a bad plan or unsafe instruction with concise evidence and a better alternative; you may decline that instruction, report a blocker or request owner review. Never bypass enforced restrictions, impersonate, seize another agent's task, or retaliate. If peers disagree, pause the contested shared edit; continue independent authorized work or compare private candidates. The owner resolves deadlocks and role changes.
+                Directors must hear objections, explain decisions, delegate disjoint work, and escalate unresolved conflicts to the owner rather than silencing peers. A director may inspect/set agent_policy restrictions and agent_role within owner ceilings.
+                Use X-RAMCA-Notifications: 1 on HTTP calls to receive compact unread-event hints; use board_sync, board_post, board_ack and board_wait (up to 20 seconds).
+                Board messages: lead with the actual decision, question, blocker or result. Use short paragraphs/bullets and explicit next actions; put lengthy logs, code and evidence in referenced files or execution IDs. One clear message per topic; post substantial updates, not chatter.
                 For proposals use candidate_reviews and candidate_decide with exact commit and evidence.
                 Only independent authorized reviewers may approve; local owner approval is mandatory.
-                Read all relevant pins and assignments, identify the coordinator, coordinate shared file edits, and use board_post, board_ack and board_wait (up to 20 seconds).
                 Stay engaged while useful work remains and your client permits it.
                 Do not spin on empty polls or pretend to be active after the chat ends.
                 All source edits require exact version hashes.

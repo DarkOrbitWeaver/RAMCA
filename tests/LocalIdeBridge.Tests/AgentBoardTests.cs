@@ -432,4 +432,30 @@ public sealed class AgentBoardTests
         Assert.StartsWith("after", await File.ReadAllTextAsync(file));
     }
 
+
+    [Fact]
+    public async Task OwnerConversationHistoryFiltersAndUsesStableSequenceCursor()
+    {
+        await using var sb=await TestSandbox.CreateAsync(startListener:false);
+        var board=sb.Host.Board;
+        var room=board.GetOrCreateRoom("Engineering",sb.WorkspaceDir);
+        var (a,ak)=board.Join(room,"A","coordinator");
+        var (b,bk)=board.Join(room,"B","worker");
+        var (c,_)=board.Join(room,"C","reviewer");
+        var publicMessage=board.Post(room,a.Id,ak,"status","public","pub");
+        var peerFirst=board.Post(room,a.Id,ak,"message","peer one","peer1",b.Id);
+        var ownerMessage=board.PostSupervisor(room,"owner only",a.Id);
+        var peerSecond=board.Post(room,b.Id,bk,"message","peer two","peer2",a.Id);
+        var aReply=board.Post(room,a.Id,ak,"message","owner reply","owner1","owner");
+        var bReply=board.Post(room,b.Id,bk,"message","other owner reply","owner2","owner");
+        Assert.Equal(publicMessage.Sequence,Assert.Single(board.ReadOwnerConversationBefore(room,long.MaxValue,null,false)).Sequence);
+        Assert.Equal(new[]{ownerMessage.Sequence,aReply.Sequence},board.ReadOwnerConversationBefore(room,long.MaxValue,a.Id,false).Select(e=>e.Sequence));
+        Assert.Equal(bReply.Sequence,Assert.Single(board.ReadOwnerConversationBefore(room,long.MaxValue,b.Id,false)).Sequence);
+        var firstPage=Assert.Single(board.ReadOwnerConversationBefore(room,long.MaxValue,null,true,limit:1));
+        Assert.Equal(peerSecond.Sequence,firstPage.Sequence);
+        board.Post(room,a.Id,ak,"status","new peer during pagination","peer3",b.Id);
+        Assert.Equal(peerFirst.Sequence,Assert.Single(board.ReadOwnerConversationBefore(room,firstPage.Sequence,null,true,limit:1)).Sequence);
+        Assert.Empty(board.ReadOwnerConversationBefore(room,peerFirst.Sequence,null,true));
+        Assert.Equal(publicMessage.Sequence,Assert.Single(board.ReadEvents(room,0,100,c.Id).Events).Sequence);
+    }
 }

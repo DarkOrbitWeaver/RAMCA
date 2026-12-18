@@ -656,6 +656,29 @@ public sealed partial class AgentBoardStore
         return result;
     }
 
+    /// <summary>Local-owner transcript pagination by immutable event sequence.
+    /// This is deliberately separate from agent-scoped ReadEvents; never expose it as a remote board tool.</summary>
+    public IReadOnlyList<BoardEvent> ReadOwnerConversationBefore(BoardRoom room,long before,string? directAgentId,bool peers,int limit=100)
+    {
+        if(peers&&directAgentId is not null)throw new ArgumentException("Choose one conversation.");
+        using var conn=Open();
+        using var query=Cmd(conn,null,"""
+            SELECT sequence,room_id,author_id,target_id,kind,body,created_at
+            FROM board_events
+            WHERE room_id=$room AND sequence<$before AND (
+                ($peers=1 AND author_id<>'owner' AND target_id IS NOT NULL AND target_id<>'owner')
+                OR ($peers=0 AND $direct IS NULL AND target_id IS NULL)
+                OR ($peers=0 AND $direct IS NOT NULL AND
+                    ((author_id='owner' AND target_id=$direct) OR (author_id=$direct AND target_id='owner'))))
+            ORDER BY sequence DESC LIMIT $limit;
+            """,("$room",room.Id),("$before",before),("$direct",directAgentId),("$peers",peers?1:0),("$limit",Math.Clamp(limit,1,100)));
+        using var reader=query.ExecuteReader();
+        var result=new List<BoardEvent>();
+        while(reader.Read())result.Add(ReadEvent(reader));
+        result.Reverse();
+        return result;
+    }
+
     /// <summary>Local supervisor-only steering; no remote caller may impersonate this author.</summary>
     public BoardEvent PostSupervisor(BoardRoom room, string body, string? targetAgentId = null)
     {

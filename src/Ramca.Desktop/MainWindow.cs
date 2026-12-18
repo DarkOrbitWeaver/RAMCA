@@ -511,10 +511,10 @@ internal sealed partial class MainWindow:Form
         await Task.Run(()=>Host.Board.PostSupervisor(room,message,target),lifetime.Token);
         SetStatus(target is null?"Message saved to the room. Agents receive it on their next board read.":"Private message saved. "+AgentName(target)+" receives it on the next board read.",Tone.Success);
     });
-    private async Task<IReadOnlyList<BoardEvent>> LoadOlder(BoardRoom room,int offset)
+    private async Task<IReadOnlyList<BoardEvent>> LoadOlder(BoardRoom room,string? directAgentId,bool peers,long before)
     {
         if(host is null||closing)return [];
-        try{return await Task.Run(()=>Host.Board.ReadLatestEvents(room,100,offset),lifetime.Token);}
+        try{return await Task.Run(()=>Host.Board.ReadOwnerConversationBefore(room,before,directAgentId,peers),lifetime.Token);}
         catch(Exception ex){SetStatus(Host.Credentials.Redact(ex.Message),true);return [];}
     }
     private async void CreateRoom()
@@ -720,6 +720,10 @@ internal sealed partial class MainWindow:Form
     internal void SmokeSplit(){Navigate("Chat");ToggleSplit(true);}
     internal async Task SmokeSend(string id,string message)=>await primaryChat.SmokeSend(id,message);
     internal string SmokeHistory=>primaryChat.SmokeHistory;
+    internal void SmokeSelectPeerDiscussions(){Navigate("Chat");ToggleSplit(false);primaryChat.SelectPeerDiscussions();}
+    internal void SmokeSelectPublicMessages(){Navigate("Chat");ToggleSplit(false);primaryChat.SelectEveryone();}
+    internal bool SmokeReadOnlyPeerView=>primaryChat.SmokeReadOnlyPeerView;
+    internal bool SmokeChatAtTail=>primaryChat.SmokeAtTail;
     internal void SmokeApprove(bool allow){RenderApproval();DecideApproval(allow);}
     internal void SmokeStatusBounds()
     {

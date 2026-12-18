@@ -81,6 +81,18 @@ internal static class DesktopSmoke
                 var b=await Call(second,"agent_join",new{username="FIXTURE-WORKER"});
                 var room=h.Board.ListRooms(ws).Single();
                 var id=a["agent"]!["id"]!.GetValue<string>();
+                var workerId=b["agent"]!["id"]!.GetValue<string>();
+                var (_,observerKey)=h.Universal.Issue("Fixture",collaborative:true);
+                using var observer=Client(url,observerKey);
+                await Call(observer,"agent_join",new{username="FIXTURE-OBSERVER"});
+                await Call(client,"board_post",new{kind="status",body="I will test the candidate's behavior and timing.\n\n- Review the existing baseline.\n- Keep work isolated until the results agree.",requestId="public-intro"});
+                await Call(second,"board_post",new{kind="blocker",body="The existing test does not cover the edge case. I will add a reproducible fixture before changing the implementation.",requestId="public-blocker"});
+                const string escaped="Exact literal: {json} \\path π — no formatting injection.";
+                await Call(client,"board_post",new{kind="decision",body="Compare both candidates with the same input.\n\n"+escaped+"\n\n"+string.Join(" ",Enumerable.Repeat("Preserve all message text during wrapping and resizing.",18)),requestId="public-long"});
+                await Call(client,"board_post",new{body="Peer-only proposal: use the smaller isolated candidate.",targetAgentId=workerId,requestId="peer-proposal"});
+                await Call(second,"board_post",new{kind="review_request",body="Peer-only objection: verify the performance evidence first.",targetAgentId=id,requestId="peer-reply"});
+                Require((await Call(second,"board_sync",new{})).ToJsonString().Contains("Peer-only proposal"),"Direct peer message delivered");
+                Require(!(await Call(observer,"board_sync",new{})).ToJsonString().Contains("Peer-only proposal"),"Unrelated agent cannot read peer message");
                 var message=h.Board.PostSupervisor(room,"Verify the shared file.",id);
                 var reply=await Call(client,"board_post",new{body="Private reply",targetAgentId="owner",requestId="reply"});
                 var inbox=await Call(client,"board_sync",new{includeSnapshot=true});
@@ -94,6 +106,33 @@ internal static class DesktopSmoke
                 var edit=await Call(client,"replace_range",new{path="sample.txt",startLine=1,endLine=1,newText="Changed",expectedSha256=read["sha256"]!.GetValue<string>()});
                 Require(File.ReadAllText(Path.Combine(ws,"sample.txt")).StartsWith("Changed"),"Agent edit");
                 await form.SmokeRefreshSnapshot();
+                form.SmokeResize(940,720);
+                form.SmokeSelectPublicMessages();
+                await form.SmokeRefreshSnapshot();
+                Require(form.SmokeHistory.Contains(escaped)&&form.SmokeHistory.Contains("Preserve all message text")&&!form.SmokeHistory.Contains("Peer-only proposal"),"Readable public transcript preserves literal and long text without leaking peer messages");
+                using(var screenshot=new Bitmap(form.ClientSize.Width,form.ClientSize.Height))
+                {
+                    form.DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));
+                    screenshot.Save(Path.Combine(root,"Chat-public.png"),System.Drawing.Imaging.ImageFormat.Png);
+                }
+                form.SmokeSelectPeerDiscussions();
+                Require(form.SmokeReadOnlyPeerView&&form.SmokeHistory.Contains("FIXTURE-LEAD")&&form.SmokeHistory.Contains("FIXTURE-WORKER")&&form.SmokeHistory.Contains("Peer-only proposal")&&form.SmokeHistory.Contains("Peer-only objection")&&!form.SmokeHistory.Contains("Private reply"),"Owner peer transcript is separate, correctly attributed and read-only");
+                using(var screenshot=new Bitmap(form.ClientSize.Width,form.ClientSize.Height))
+                {
+                    form.DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));
+                    screenshot.Save(Path.Combine(root,"Chat-peer.png"),System.Drawing.Imaging.ImageFormat.Png);
+                }
+                form.SmokeResize(650,480);
+                form.SmokeSelectPublicMessages();
+                await Task.Delay(100);
+                Require(form.SmokeHistory.Contains(escaped)&&form.SmokeChatAtTail,"Compact chat retains wrapped literal text and follows the newest message");
+                using(var screenshot=new Bitmap(form.ClientSize.Width,form.ClientSize.Height))
+                {
+                    form.DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));
+                    screenshot.Save(Path.Combine(root,"Chat-compact.png"),System.Drawing.Imaging.ImageFormat.Png);
+                }
+                form.SmokeResize(940,720);
+                passed.Add("Public and peer-only transcripts, literal RTF escaping, responsive chat layout and observer privacy verified.");
                 form.SmokeSplit();
                 await form.SmokeRefreshSnapshot();
                 await form.SmokeSend(id,"Sent through actual desktop composer");

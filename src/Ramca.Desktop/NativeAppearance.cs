@@ -39,6 +39,25 @@ internal static class NativeAppearance
         c.HandleCreated+=(_,_)=>SetWindowTheme(c.Handle,Theme.Light?"Explorer":"DarkMode_Explorer",null);
         if(c.IsHandleCreated)SetWindowTheme(c.Handle,Theme.Light?"Explorer":"DarkMode_Explorer",null);
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ScrollInfo
+    {
+        internal uint Size,Mask;
+        internal int Min,Max;
+        internal uint Page;
+        internal int Position,TrackPosition;
+    }
+    [DllImport("user32.dll")]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetScrollInfo(IntPtr hwnd,int bar,ref ScrollInfo info);
+    [DllImport("user32.dll",EntryPoint="SendMessageW")]
+    private static extern IntPtr SendMessageValue(IntPtr hwnd,uint message,IntPtr wParam,IntPtr lParam);
+    internal static bool IsAtVerticalEnd(RichTextBox box)
+    {
+        var info=new ScrollInfo{Size=(uint)Marshal.SizeOf<ScrollInfo>(),Mask=7};
+        return !GetScrollInfo(box.Handle,1,ref info)||(long)info.Position+Math.Max(1L,info.Page)>=info.Max;
+    }
+    internal static void ScrollToBottom(RichTextBox box)=>SendMessageValue(box.Handle,0x0115,new IntPtr(7),IntPtr.Zero);
     internal static Point ReadScroll(RichTextBox box){Point p=default;SendMessage(box.Handle,0x04DD,IntPtr.Zero,ref p);return p;}
     internal static void RestoreScroll(RichTextBox box,Point p)=>SendMessage(box.Handle,0x04DE,IntPtr.Zero,ref p);
 }

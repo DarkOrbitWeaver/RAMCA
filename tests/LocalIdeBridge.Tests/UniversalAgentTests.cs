@@ -342,4 +342,23 @@ public sealed class UniversalAgentTests
         using var current=Client(url,resumed["data"]!["accessKey"]!.GetValue<string>());
         Assert.Equal(HttpStatusCode.OK,(await current.GetAsync("api/v1/info")).StatusCode);
     }
+
+    [Fact]
+    public void CollaborativeInvitationsRequireBoardDiscoveryAndEvidenceBasedDisagreement()
+    {
+        var url="https://fixture.trycloudflare.com";
+        var team=ConnectionInstructions.BuildUniversalInstructions(url,"fixture","fixture-key",DateTimeOffset.UtcNow,collaborative:true,teamSeats:4);
+        var personal=ConnectionInstructions.BuildUniversalInstructions(url,"fixture","fixture-key",DateTimeOffset.UtcNow,collaborative:true);
+        foreach(var prompt in new[]{team,personal})
+        {
+            Assert.Contains("BEFORE project_context or engineering work, call board_sync with includeSnapshot=true",prompt);
+            Assert.Contains("Introduce yourself using board_post",prompt);
+            Assert.Contains("Director is a coordination role, not proof of superior judgment",prompt);
+            Assert.Contains("Never bypass enforced restrictions",prompt);
+            Assert.Contains("request owner review",prompt);
+            Assert.Contains("short paragraphs/bullets",prompt);
+        }
+        var solo=ConnectionInstructions.BuildUniversalInstructions(url,"fixture","fixture-key",DateTimeOffset.UtcNow);
+        Assert.DoesNotContain("Director is a coordination role",solo);
+    }
 }
