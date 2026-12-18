@@ -140,11 +140,8 @@ public sealed class WorkspaceGuard : IDisposable
     public string RegisterLiveWorkspace(string directoryPath, string? alias = null)
     {
         var full = NormalizeRoot(directoryPath);
-        var candidates=Path.Combine(_paths.SandboxDir,"ramca-candidates");
-        if (IsEqualOrInside(full,candidates) || IsEqualOrInside(candidates,full))
-            throw new WorkspaceViolationException(IsEqualOrInside(candidates, full) && !IsEqualOrInside(full, candidates)
-                ? "This folder contains RAMCA’s running installation or candidate storage. Run RAMCA from a separate portable folder, then add this project again."
-                : "A managed candidate cannot be added as an ordinary project. Open it through Proposed changes instead.");
+        if (AgentCandidates.OverlapsManagedStorage(_paths,full))
+            throw new WorkspaceViolationException("This folder overlaps RAMCA’s managed candidate storage. Open candidates through Proposed changes; keep ordinary projects outside RAMCA's storage.");
         ValidateTrustableDirectory(full);
         if (!Directory.Exists(full))
             throw new DirectoryNotFoundException($"Workspace folder does not exist: {full}");

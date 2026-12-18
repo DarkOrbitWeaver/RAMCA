@@ -8,7 +8,7 @@ using LocalIdeBridge.Tools;
 namespace LocalIdeBridge.Protocols;
 
 public sealed record AgentCandidate(string Id,string AgentId,string Username,string Workspace,string Title,
-    string BaseCommit,string State,string? SubmittedCommit,string? Evidence,DateTimeOffset CreatedUtc,DateTimeOffset UpdatedUtc,string? IntegrationBaseCommit=null);
+    string BaseCommit,string State,string? SubmittedCommit,string? Evidence,DateTimeOffset CreatedUtc,DateTimeOffset UpdatedUtc,string? IntegrationBaseCommit=null,int StorageVersion=1,string? FailureExecutionId=null);
 
 /// <summary>Server-owned detached worktrees. Their roots are never added to the
 /// ordinary trusted-workspace list. Metadata and work survive disconnects;
@@ -21,10 +21,24 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
     private readonly object _gate=new();
     private const int MaxCandidates=16;
     private string MetadataDir=>Path.Combine(paths.DataDir,"collaboration","candidates");
-    private string WorktreeDir=>Path.Combine(paths.SandboxDir,"ramca-candidates");
+    private string WorktreeDir=>Path.Combine(paths.SandboxDir,"c");
     private static bool ValidId(string id)=>id.Length==42 && id.StartsWith("candidate_",StringComparison.Ordinal) &&
         id.AsSpan(10).ToString().All(char.IsAsciiHexDigit);
-    private string Root(string id)=>Path.Combine(WorktreeDir,id);
+    public static string[] ManagedStorageRoots(PortablePaths paths) => [Path.Combine(paths.SandboxDir,"ramca-candidates"),Path.Combine(paths.SandboxDir,"c")];
+    public static string WorktreePath(PortablePaths paths, AgentCandidate candidate) =>
+        candidate.StorageVersion == 2 ? Path.Combine(paths.SandboxDir,"c",candidate.Id[10..]) : Path.Combine(paths.SandboxDir,"ramca-candidates",candidate.Id);
+    public static bool OverlapsManagedStorage(PortablePaths paths,string root) =>
+        ManagedStorageRoots(paths).Any(parent=>WorkspaceGuard.IsEqualOrInside(root,parent)||WorkspaceGuard.IsEqualOrInside(parent,root));
+    internal static string? CandidateIdForRoot(PortablePaths paths,string root)
+    {
+        var full=WorkspaceGuard.NormalizeRoot(root);
+        var parent=Path.GetDirectoryName(full);
+        if(parent is null)return null;
+        var name=Path.GetFileName(full);
+        var id=Same(parent,Path.Combine(paths.SandboxDir,"c"))?"candidate_"+name:
+            Same(parent,Path.Combine(paths.SandboxDir,"ramca-candidates"))?name:"";
+        return ValidId(id)?id:null;
+    }
     private string Metadata(string id)=>Path.Combine(MetadataDir,id+".json");
 
     public static string? CurrentRoot=>Ambient.Value?.Root;
@@ -106,7 +120,7 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
         foreach(var trusted in config.TrustedWorkspaces)
             if(WorkspaceGuard.IsEqualOrInside(root,trusted.Path)||WorkspaceGuard.IsEqualOrInside(trusted.Path,root))
                 throw new WorkspaceViolationException("Managed candidate overlaps an ordinary trusted workspace.");
-        if(Directory.Exists(WorktreeDir) && (new DirectoryInfo(WorktreeDir).Attributes&FileAttributes.ReparsePoint)!=0)
+        if(ManagedStorageRoots(paths).Any(dir=>Directory.Exists(dir) && (new DirectoryInfo(dir).Attributes&FileAttributes.ReparsePoint)!=0))
             throw new WorkspaceViolationException("Candidate storage cannot be a reparse point.");
         guard.ValidateTrustableDirectory(root);
     }
@@ -125,7 +139,7 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
             throw new UnauthorizedAccessException("Candidate is owned by another identity or workspace.");
         if(candidate.State is not ("open" or "submitted" or "integrated"))
             throw new InvalidOperationException("Candidate needs owner reconciliation before use.");
-        var root=Root(id);
+        var root=WorktreePath(paths,candidate);
         ValidatePrivateRoot(root);
         if(!Directory.Exists(root)) throw new DirectoryNotFoundException("Candidate worktree is missing.");
         return Enter(new Route(this,candidate,root,false));
@@ -155,13 +169,12 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
     // independently stored owner/candidate record and its generated root.
     internal static IDisposable? EnterRecovery(PortablePaths paths,string workspace,string sessionId)
     {
-        var root=Path.Combine(paths.SandboxDir,"ramca-candidates");
-        if(!WorkspaceGuard.IsEqualOrInside(workspace,root)) return null;
-        var id=Path.GetFileName(workspace);
-        if(!ValidId(id)||!Same(workspace,Path.Combine(root,id)))
+        if(!ManagedStorageRoots(paths).Any(root=>WorkspaceGuard.IsEqualOrInside(workspace,root))) return null;
+        var id=CandidateIdForRoot(paths,workspace);
+        if(id is null)
             throw new IOException("Invalid candidate recovery path.");
         var record=ReadFile(Path.Combine(paths.DataDir,"collaboration","candidates",id+".json"));
-        if(record.AgentId!=sessionId) throw new IOException("Candidate recovery identity mismatch.");
+        if(record.AgentId!=sessionId || !Same(workspace,WorktreePath(paths,record))) throw new IOException("Candidate recovery identity mismatch.");
         return Enter(new Route(null,record,workspace,true));
     }
 
@@ -241,12 +254,12 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
                     inversePatch=reverse.StdoutCapture;
                 }
                 var id="candidate_"+Guid.NewGuid().ToString("N");
-                var root=Root(id);
+                var root=Path.Combine(WorktreeDir,id[10..]);
                 ValidatePrivateRoot(root);
                 Directory.CreateDirectory(WorktreeDir);
                 var drive=new DriveInfo(Path.GetPathRoot(root)!);
                 if(drive.AvailableFreeSpace<512L*1024*1024) return ToolResult.Fail("disk_budget","Less than 512 MiB free on the candidate drive.");
-                var record=new AgentCandidate(id,agent.AgentId!,agent.Username!,project,title,head,"creating",null,null,DateTimeOffset.UtcNow,DateTimeOffset.UtcNow);
+                var record=new AgentCandidate(id,agent.AgentId!,agent.Username!,project,title,head,"creating",null,null,DateTimeOffset.UtcNow,DateTimeOffset.UtcNow,StorageVersion:2);
                 lock(_gate)
                 {
                     if(All().Count(c=>c.State!="archived")>=MaxCandidates)
@@ -255,7 +268,10 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
                 }
                 var created=await Git(project,["worktree","add","--detach",root,head],ct,4096,true);
                 if(created.ExitCode!=0||!Directory.Exists(root))
-                    return ToolResult.Fail("candidate_creation_incomplete","Worktree creation failed; preserved for owner reconciliation.",new{candidateId=id,executionId=created.ExecutionId},created.ExecutionId);
+                {
+                    Save(record with{State="creation_failed",FailureExecutionId=created.ExecutionId,UpdatedUtc=DateTimeOffset.UtcNow});
+                    return ToolResult.Fail("candidate_creation_incomplete","Worktree creation failed; preserved for owner reconciliation. Inspect the execution log. Do not silently substitute the shared checkout for independent work.",new{candidateId=id,executionId=created.ExecutionId,diagnostic=credentials.Redact(created.OutputExcerpt)},created.ExecutionId);
+                }
                 string? mergeFailure=null;
                 using(Enter(new Route(this,record,root,false)))
                 using(guard.UseInvocationWorkspace(root))
@@ -297,7 +313,7 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
                 if(CurrentId is not { } id) return ToolResult.Fail("candidate_required","Send X-RAMCA-Candidate for your private worktree.");
                 var record=ForProject(id,a);
                 if(record.AgentId!=a.AgentId||record.State!="open") return ToolResult.Fail("authorization_required","Only the open candidate owner can submit.");
-                var root=Root(id);
+                var root=WorktreePath(paths,record);
                 if(!await Clean(root,ct)) return ToolResult.Fail("candidate_dirty","Commit the candidate's intended files and reconcile all non-ignored changes before submitting.");
                 var head=await Head(root,ct);
                 if(head==record.BaseCommit) return ToolResult.Fail("candidate_empty","No committed candidate changes.");
@@ -410,16 +426,29 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
         var record=Require(candidateId);
         if(!Same(record.Workspace,project))throw new UnauthorizedAccessException("Candidate belongs to another project.");
         if(record.State=="archived")return ToolResult.Ok("Already archived.",record);
-        if(record.State is not ("submitted" or "integrated" or "archiving")||record.SubmittedCommit is null)
-            return ToolResult.Fail("unique_work_preserved","Only submitted proposals proven reachable from main can be archived.");
+        bool failedCreation=record.State is "creation_failed" or "creating";
+        if(!failedCreation && (record.State is not ("submitted" or "integrated" or "archiving")||record.SubmittedCommit is null))
+            return ToolResult.Fail("unique_work_preserved","Only submitted proposals proven reachable from main or empty interrupted creations can be archived.");
         if(isPaused?.Invoke()==true||!config.Autonomy.AllowFileDeletes)
             return ToolResult.Fail("authorization_required","Host policy does not permit worktree removal.");
-        var root=Root(candidateId);
+        var root=WorktreePath(paths,record);
         ValidatePrivateRoot(root);
         using var candidateGate=await guard.AcquireWriteLockAsync(root,ct);
+        if(failedCreation)
+        {
+            // Recover a capacity slot only when Git and the filesystem independently
+            // prove no checkout remains. Never delete partial or unique work.
+            var entries=await Git(project,["worktree","list","--porcelain","-z"],ct,512000);
+            if(Directory.Exists(root)||File.Exists(root)||entries.ExitCode!=0||entries.StdoutCaptureTruncated||entries.StdoutCapture is null||
+                entries.StdoutCapture.Split('\0').Any(line=>line.StartsWith("worktree ",StringComparison.Ordinal)&&Same(line[9..],root)))
+                return ToolResult.Fail("recovery_required","A failed or interrupted checkout still exists or Git could not be verified. Preserve it for owner inspection.");
+            var recovered=record with{State="archived",UpdatedUtc=DateTimeOffset.UtcNow};
+            Save(recovered);
+            return ToolResult.Ok("Empty failed creation archived; history and failure evidence retained.",recovered);
+        }
         await Main(project,ct);
         var head=await Head(project,ct);
-        if((await Git(project,["merge-base","--is-ancestor",record.SubmittedCommit,head],ct)).ExitCode!=0)
+        if((await Git(project,["merge-base","--is-ancestor",record.SubmittedCommit!,head],ct)).ExitCode!=0)
             return ToolResult.Fail("unique_work_preserved","Submitted commit is not reachable from main. Nothing was deleted.");
         // An unfinished edit recovery must be reconciled before deleting any checkout.
         var pending=Path.Combine(paths.DataDir,"pending-patches");

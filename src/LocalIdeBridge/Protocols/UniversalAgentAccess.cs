@@ -17,7 +17,44 @@ public sealed class UniversalAgentAccess
     private readonly AsyncLocal<string?> _requestWorkspace = new();
     private static readonly StringComparer WorkspaceComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-    private readonly CancellationTokenSource _revoked = new();
+    private readonly CancellationTokenSource _revoked;
+    private readonly byte[]? _enrollmentSecret;
+    private readonly Dictionary<string, (string Fingerprint, UniversalAgentAccess Child)> _enrollments = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _enrolledIdentities = new(StringComparer.Ordinal);
+    internal SemaphoreSlim EnrollmentGate { get; } = new(1, 1);
+    public int EnrollmentCapacity { get; }
+    public bool EnrollmentOnly => EnrollmentCapacity > 0;
+    public string? EnrollmentParentId { get; }
+    public int EnrolledCount { get { lock (_gate) return _enrolledIdentities.Count; } }
+
+    internal bool HasEnrolled(string agentId) { lock (_gate) return _enrolledIdentities.Contains(agentId); }
+    internal (string Fingerprint, UniversalAgentAccess Child)? FindEnrollment(string nonceHash)
+    {
+        lock (_gate) return _enrollments.TryGetValue(nonceHash, out var entry) ? entry : null;
+    }
+    internal string EnrollmentKey(string nonce)
+    {
+        if (_enrollmentSecret is null) throw new InvalidOperationException("Not a team enrollment invitation.");
+        return "lib_" + Convert.ToHexStringLower(HMACSHA256.HashData(_enrollmentSecret, Encoding.UTF8.GetBytes(nonce)));
+    }
+    internal UniversalAgentAccess CreateEnrolledAccess(string key)
+    {
+        if (!EnrollmentOnly || !IsActive) throw new UnauthorizedAccessException("Team invitation expired or revoked.");
+        return new UniversalAgentAccess(Workspace, key, TimeSpan.FromTicks(Math.Max(0,(ExpiresUtc - DateTimeOffset.UtcNow).Ticks)), true, RoomName,
+            authorizedWorkspaces: AuthorizedWorkspaces, enrollmentParent: this);
+    }
+    internal void RecordEnrollment(string nonceHash, string fingerprint, UniversalAgentAccess child)
+    {
+        lock (_gate)
+        {
+            if (child.AgentId is not { } id) throw new InvalidOperationException("Enrollment did not join an identity.");
+            // A successful authenticated resume invalidates the prior child access.
+            foreach (var old in _enrollments.Values.Where(e => e.Child.AgentId == id))
+                old.Child.Revoke();
+            _enrolledIdentities.Add(id);
+            _enrollments.Add(nonceHash, (fingerprint, child));
+        }
+    }
     private readonly object _gate = new();
     private readonly HashSet<string> _logs = new(StringComparer.Ordinal);
     private readonly Queue<string> _logOrder = new();
@@ -158,8 +195,14 @@ public sealed class UniversalAgentAccess
     public CancellationToken Cancellation => _revoked.Token;
     public bool IsActive => !_revoked.IsCancellationRequested && DateTimeOffset.UtcNow < ExpiresUtc;
 
-    private UniversalAgentAccess(string workspace, string key, TimeSpan? lifetime, bool collaborative,string roomName="Engineering", IReadOnlyCollection<string>? authorizedWorkspaces = null)
+    private UniversalAgentAccess(string workspace, string key, TimeSpan? lifetime, bool collaborative,string roomName="Engineering", IReadOnlyCollection<string>? authorizedWorkspaces = null, int enrollmentCapacity = 0, UniversalAgentAccess? enrollmentParent = null)
     {
+        if (enrollmentCapacity != 0 && (!collaborative || enrollmentCapacity is < 2 or > 15))
+            throw new ArgumentException("Team enrollment requires 2–15 seats and a collaborative room.");
+        EnrollmentCapacity = enrollmentCapacity;
+        EnrollmentParentId = enrollmentParent?.Id;
+        _enrollmentSecret = enrollmentCapacity > 0 ? RandomNumberGenerator.GetBytes(32) : null;
+        _revoked = enrollmentParent is null ? new CancellationTokenSource() : CancellationTokenSource.CreateLinkedTokenSource(enrollmentParent.Cancellation);
         Workspace = WorkspaceGuard.NormalizeRoot(workspace);
         var roots = (authorizedWorkspaces ?? [Workspace]).Select(WorkspaceGuard.NormalizeRoot)
             .Distinct(WorkspaceComparer).ToArray();
@@ -173,11 +216,11 @@ public sealed class UniversalAgentAccess
         if(lifetime is { } expiry) _revoked.CancelAfter(expiry);
     }
 
-    public static (UniversalAgentAccess Access, string Key) Create(string workspace, TimeSpan lifetime, bool collaborative = false,string roomName="Engineering", IReadOnlyCollection<string>? authorizedWorkspaces = null)
+    public static (UniversalAgentAccess Access, string Key) Create(string workspace, TimeSpan lifetime, bool collaborative = false,string roomName="Engineering", IReadOnlyCollection<string>? authorizedWorkspaces = null, int enrollmentCapacity = 0)
     {
         // Use the existing redaction prefix. Never persist or log the plaintext.
         string key = "lib_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        return (new UniversalAgentAccess(workspace, key, lifetime, collaborative,roomName,authorizedWorkspaces), key);
+        return (new UniversalAgentAccess(workspace, key, lifetime, collaborative,roomName,authorizedWorkspaces,enrollmentCapacity), key);
     }
 
     public bool Verify(string? key) => IsActive && key is { Length: 68 } &&
@@ -228,8 +271,8 @@ public sealed class UniversalAgentAccess
     public ToolResult Join(AgentBoardStore board, StateDatabase db, string username,
         string? resumeId, string? resumeCredential, string? inviteCode)
     {
-        if (!Collaborative || !IsActive)
-            return ToolResult.Fail("authorization_required", "Use a collaborative invitation from the owner.");
+        if (!Collaborative || EnrollmentOnly || !IsActive)
+            return ToolResult.Fail("authorization_required", "Use an individual collaborative credential from the owner or team enrollment.");
         username = username.Trim();
         if (username.Length is < 1 or > 64 || !username.All(c =>
             char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.'))
@@ -241,7 +284,7 @@ public sealed class UniversalAgentAccess
             {
                 if (!string.Equals(current.Agent.Name, username, StringComparison.OrdinalIgnoreCase) ||
                     resumeId is not null && resumeId != current.Agent.Id)
-                    return ToolResult.Fail("identity_bound", "This invitation is already bound to another identity.");
+                    return ToolResult.Fail("identity_bound", "This individual invitation is already bound. Ask the owner for a team enrollment invitation or a separate personal key; do not continue as the other agent.");
                 current.Store.Authenticate(current.Room, current.Agent.Id, current.Credential);
                 return Joined(current with {Agent=current.Store.Authenticate(current.Room,current.Agent.Id,current.Credential)});
             }
@@ -251,7 +294,7 @@ public sealed class UniversalAgentAccess
             if ((resumeId is null) != (resumeCredential is null))
                 return ToolResult.Fail("invalid_arguments", "Resume requires both agentId and resumeCredential.");
             var (agent, secret) = inviteCode is null
-                ? board.Join(room, username, "auto", resumeId, resumeCredential)
+                ? board.Join(room, username, "auto", resumeId, resumeCredential, teamEnrollment: EnrollmentParentId is not null)
                 : board.RedeemInvitation(room, username, inviteCode);
             db.EnsureAgentSession(agent.Id, Workspace);
             var attached = new Attachment(board, room, agent, secret);
@@ -279,6 +322,7 @@ public sealed class UniversalAgentAccess
 
     public bool AllowsForConnection(ToolDefinition tool)
     {
+        if (EnrollmentOnly) return tool.Name == "agent_join";
         if (!Collaborative)
             return Allows(tool);
 
@@ -304,6 +348,15 @@ public sealed class UniversalAgentAccess
     public JsonObject SchemaFor(ToolDefinition tool)
     {
         var schema = tool.BuildJsonSchema();
+        if (EnrollmentOnly && tool.Name == "agent_join")
+        {
+            schema["properties"]!.AsObject()["enrollmentNonce"] = new JsonObject
+            {
+                ["type"] = "string", ["description"] = "Generate a private random 32-byte value as 64 hex characters. Save it before joining; retry with the same nonce if the response is lost."
+            };
+            if (schema["required"] is not JsonArray required) schema["required"] = required = new JsonArray();
+            required.Add("enrollmentNonce");
+        }
         if (IsMultiWorkspace && !IsWorkspaceIndependent(tool.Name))
             schema["properties"]!.AsObject()["workspace"] = new JsonObject
             {
@@ -355,6 +408,7 @@ public sealed class UniversalAgentAccess
     public ToolResult? Check(ToolDefinition tool, JsonObject args, StateDatabase db, ToolRegistry registry)
     {
         if (!IsActive) return ToolResult.Fail("authorization_required", "Universal connection expired or was revoked.");
+        if (EnrollmentOnly) return ToolResult.Fail("authorization_required", "Enrollment keys can only enroll through the public HTTP gateway; use your private agent access key.");
         if (!AllowsForConnection(tool)) return ToolResult.Fail("authorization_required", "This tool is not available in this connection mode.");
         if (Collaborative)
         {

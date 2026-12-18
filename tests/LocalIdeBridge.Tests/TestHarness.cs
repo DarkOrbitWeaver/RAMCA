@@ -32,8 +32,8 @@ public sealed class TestSandbox : IAsyncDisposable
 
     public static async Task<TestSandbox> CreateAsync(Action<AppConfig>? configure = null, bool startListener = true)
     {
-        var baseDir = Path.Combine(Path.GetTempPath(), $"lib_test_{Guid.NewGuid():N}");
-        var portableDir = Path.Combine(baseDir, "LocalIdeBridge");
+        var baseDir = Path.Combine(Path.GetTempPath(), "rc-"+Path.GetRandomFileName());
+        var portableDir = Path.Combine(baseDir, "p");
         var wsDir = Path.Combine(baseDir, "DisposableProject");
         var outsideDir = Path.Combine(baseDir, "PrivateOutsideFolder");
 

@@ -12,6 +12,7 @@ public sealed class CandidateTests
     {
         var psi=new ProcessStartInfo("git"){WorkingDirectory=root,UseShellExecute=false,
             RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true};
+        if(OperatingSystem.IsWindows()){psi.ArgumentList.Add("-c");psi.ArgumentList.Add("core.longpaths=true");}
         foreach(var arg in args)psi.ArgumentList.Add(arg);
         using var proc=Process.Start(psi)!;
         var output=proc.StandardOutput.ReadToEndAsync();
@@ -46,6 +47,7 @@ public sealed class CandidateTests
         await Git(root,"config","core.autocrlf","false");
         await Git(root,"config","user.name","Fixture");
         await Git(root,"config","user.email","fixture@local.invalid");
+        await Git(root,"config","commit.gpgsign","false");
         File.WriteAllText(Path.Combine(root,"seed.txt"),"original\n");
         await Git(root,"add","--","seed.txt");
         await Git(root,"-c","commit.gpgsign=false","commit","-m","Seed");
@@ -56,14 +58,22 @@ public sealed class CandidateTests
     {
         await using var sb=await TestSandbox.CreateAsync();
         await Seed(sb.WorkspaceDir);
+        // Recreate a checkout whose fully qualified path exceeds Windows MAX_PATH.
+        var longRelative=Path.Combine(Enumerable.Repeat(new string('p',45),4).Append("long-file.txt").ToArray());
+        var longSource=Path.Combine(sb.WorkspaceDir,longRelative);
+        Directory.CreateDirectory(Path.GetDirectoryName(longSource)!);
+        File.WriteAllText(longSource,"long-path fixture");
+        await Git(sb.WorkspaceDir,"add","--",longRelative);
+        await Git(sb.WorkspaceDir,"commit","-m","Long path fixture");
         var main=await Git(sb.WorkspaceDir,"rev-parse","HEAD");
         var url=await sb.Host.Universal.StartLocalAsync(default);
-        var (_,ak)=sb.Host.Universal.Issue("disposable",collaborative:true);
-        var (_,bk)=sb.Host.Universal.Issue("disposable",collaborative:true);
-        using var a=Client(url,ak);
-        using var b=Client(url,bk);
-        Ok(await Call(a,"agent_join",new{username="LEAD"}));
-        Ok(await Call(b,"agent_join",new{username="WORKER"}));
+        var (_,inviteKey)=sb.Host.Universal.Issue("disposable",collaborative:true,teamSeats:2);
+        using var invitation=Client(url,inviteKey);
+        static string Nonce()=>Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        var enrolledA=Ok(await Call(invitation,"agent_join",new{username="IDENTICAL_PROMPT",enrollmentNonce=Nonce()}));
+        var enrolledB=Ok(await Call(invitation,"agent_join",new{username="IDENTICAL_PROMPT",enrollmentNonce=Nonce()}));
+        using var a=Client(url,Text(enrolledA,"accessKey"));
+        using var b=Client(url,Text(enrolledB,"accessKey"));
 
         var ca=Ok(await Call(a,"candidate_create",new{title="Approach A"}));
         var cb=Ok(await Call(b,"candidate_create",new{title="Approach B"}));
@@ -71,8 +81,10 @@ public sealed class CandidateTests
         var pa=Text(ca,"path");var pb=Text(cb,"path");
         Assert.Equal(main,Text(ca,"baseCommit"));Assert.Equal(main,Text(cb,"baseCommit"));
         Assert.NotEqual(pa,pb);
+        Assert.Equal("long-path fixture",File.ReadAllText(Path.Combine(pa,longRelative)));
+        Assert.Equal("long-path fixture",File.ReadAllText(Path.Combine(pb,longRelative)));
         Assert.Equal("candidate_unavailable",Error(await Call(b,"read_file",new{path="seed.txt"},ida)));
-        Assert.Equal("workspace_violation",Error(await Call(b,"read_file",new{path="seed.txt",workspace=pa})));
+        Assert.Equal("workspace_conflict",Error(await Call(b,"read_file",new{path="seed.txt",workspace=pa})));
         var read=Ok(await Call(a,"read_file",new{path="seed.txt"},ida));
         var sha=Text(read,"sha256");
         Ok(await Call(a,"replace_range",new{path="seed.txt",startLine=1,endLine=1,newText="first",expectedSha256=sha},ida));
@@ -181,5 +193,26 @@ public sealed class CandidateTests
         Assert.Equal("review_required",Error(await Call(a,"candidate_integrate",new{candidateId=id})));
         Assert.False(File.Exists(Path.Combine(sb.WorkspaceDir,"reviewed.txt")));
         Assert.Equal(policy.Revision,sb.Host.Board.GetReviewPolicy(sb.WorkspaceDir).Revision);
+    }
+
+    [Fact]
+    public async Task OwnerCanArchiveOnlyEmptyFailedCreations()
+    {
+        await using var sb=await TestSandbox.CreateAsync();
+        await Seed(sb.WorkspaceDir);
+        var head=await Git(sb.WorkspaceDir,"rev-parse","HEAD");
+        var id="candidate_"+Guid.NewGuid().ToString("N");
+        var rec=new LocalIdeBridge.Protocols.AgentCandidate(id,"agent_fixture","FIXTURE",sb.WorkspaceDir,"Interrupted",head,"creation_failed",null,null,DateTimeOffset.UtcNow,DateTimeOffset.UtcNow,StorageVersion:2);
+        var metadata=Path.Combine(sb.Paths.DataDir,"collaboration","candidates");
+        Directory.CreateDirectory(metadata);
+        File.WriteAllText(Path.Combine(metadata,id+".json"),System.Text.Json.JsonSerializer.Serialize(rec,AppConfig.JsonOptions));
+        var root=LocalIdeBridge.Protocols.AgentCandidates.WorktreePath(sb.Paths,rec);
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root,"keep.txt"),"unique work");
+        Assert.Equal("recovery_required",(await sb.Host.Candidates.ArchiveForSupervisorAsync(sb.WorkspaceDir,id)).ErrorCode);
+        Assert.True(File.Exists(Path.Combine(root,"keep.txt")));
+        Directory.Delete(root,true);
+        Assert.True((await sb.Host.Candidates.ArchiveForSupervisorAsync(sb.WorkspaceDir,id)).Success);
+        Assert.Equal("archived",sb.Host.Candidates.ListForSupervisor(sb.WorkspaceDir).Single().State);
     }
 }

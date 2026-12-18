@@ -134,6 +134,15 @@ internal static class Dialogs
         return form.ShowDialog(owner) == DialogResult.OK ? selected : null;
     }
 
+    internal static int? ChooseTeamSeats(IWin32Window owner)
+    {
+        var input=Ask(owner,"Team invitation","Maximum participants (2–15; allow for late agents)","4",2);
+        if(input is null)return null;
+        if(int.TryParse(input,out int count)&&count is >=2 and <=15)return count;
+        MessageBox.Show(owner,"Enter a number from 2 to 15.","Team invitation",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        return null;
+    }
+
     internal static string? Ask(IWin32Window owner, string title, string label, string initial, int max, bool multiline = false, bool allowEmpty = false)
     {
         var values = FieldsCore(owner, title, !allowEmpty, [(label, initial, max, multiline)]);
@@ -698,6 +707,8 @@ internal sealed class ConnectionDialog:Form
             return;
         }
 
+        int seats=collaborative ? Dialogs.ChooseTeamSeats(this) ?? 0 : 0;
+        if(collaborative && seats==0)return;
         await Run(async () =>
         {
             SetState("Preparing the public HTTPS endpoint…", Tone.Accent);
@@ -708,7 +719,7 @@ internal sealed class ConnectionDialog:Form
                 catch (InvalidOperationException) { }
             }
             var primary = selected?.First() ?? workspace;
-            var connection = await host.Universal.ShareAsync(primary, cancel.Token, collaborative, roomName, ShowProgress, selected);
+            var connection = await host.Universal.ShareAsync(primary, cancel.Token, collaborative, roomName, ShowProgress, selected, teamSeats: seats);
             try
             {
                 cancel.Token.ThrowIfCancellationRequested();

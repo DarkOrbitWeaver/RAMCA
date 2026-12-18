@@ -235,7 +235,7 @@ public sealed partial class AgentBoardStore
     private static string NewSecret() => "lib_board_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
 
     /// <summary>Joining an existing identity rotates its credential and invalidates earlier attachments.</summary>
-    private static void RequireUniqueName(SqliteConnection conn, SqliteTransaction tx,
+    private static bool NameTaken(SqliteConnection conn, SqliteTransaction tx,
         string roomId, string name, string? exceptId)
     {
         using var cmd = Cmd(conn, tx, "SELECT id,name FROM board_agents WHERE room_id=$room;",
@@ -243,12 +243,34 @@ public sealed partial class AgentBoardStore
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
             if (reader.GetString(0) != exceptId &&
-                string.Equals(reader.GetString(1),name,StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Username is already registered in this room. Choose a different name or resume the existing identity.");
+                string.Equals(reader.GetString(1),name,StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    private static void RequireUniqueName(SqliteConnection conn, SqliteTransaction tx,
+        string roomId, string name, string? exceptId)
+    {
+        if (NameTaken(conn,tx,roomId,name,exceptId))
+            throw new ArgumentException("Username is already registered in this room. Choose a different name or resume the existing identity.");
+    }
+
+    // Only fresh team enrollment may choose a collision-free display name.
+    // Called inside the same transaction and write gate as identity creation,
+    // including across separate invitations to the same room.
+    private static string AllocateName(SqliteConnection conn, SqliteTransaction tx,string roomId,string desired)
+    {
+        if (!NameTaken(conn,tx,roomId,desired,null)) return desired;
+        for (int n=2; n<=10000; n++)
+        {
+            string suffix="-"+n;
+            string candidate=desired[..Math.Min(desired.Length,64-suffix.Length)]+suffix;
+            if (!NameTaken(conn,tx,roomId,candidate,null)) return candidate;
+        }
+        throw new InvalidOperationException("No available display name in the room.");
     }
 
     public (BoardAgent Agent, string Credential) Join(BoardRoom room, string name, string role,
-        string? resumeId = null, string? credential = null)
+        string? resumeId = null, string? credential = null, bool teamEnrollment = false)
     {
         name = Required(name, "Agent name", 64);
         if(name.Equals("owner",StringComparison.OrdinalIgnoreCase)||name.Equals("you",StringComparison.OrdinalIgnoreCase))
@@ -260,7 +282,8 @@ public sealed partial class AgentBoardStore
             using var tx = conn.BeginTransaction();
             var nextSecret = NewSecret();
             var agentId = resumeId is null ? NewId("agent") : Required(resumeId, "Agent ID", 96);
-            RequireUniqueName(conn,tx,room.Id,name,resumeId);
+            if (teamEnrollment && resumeId is null) name=AllocateName(conn,tx,room.Id,name);
+            if (!teamEnrollment) RequireUniqueName(conn,tx,room.Id,name,resumeId);
             if (role == "auto" && resumeId is null)
             {
                 using var count = Cmd(conn,tx,
@@ -272,7 +295,7 @@ public sealed partial class AgentBoardStore
             {
                 if (string.IsNullOrEmpty(credential)) throw new UnauthorizedAccessException("Resume credential is required.");
                 using var existing = Cmd(conn, tx,
-                    "SELECT resume_hash,role FROM board_agents WHERE id=$id AND room_id=$room;",
+                    "SELECT resume_hash,role,name FROM board_agents WHERE id=$id AND room_id=$room;",
                     ("$id", agentId), ("$room", room.Id));
                 byte[] original;
                 string previousRole;
@@ -281,6 +304,7 @@ public sealed partial class AgentBoardStore
                     if (!reader.Read()) throw new UnauthorizedAccessException("Unknown agent identity.");
                     original = (byte[])reader.GetValue(0);
                     previousRole = reader.GetString(1);
+                    if (teamEnrollment) name = reader.GetString(2);
                 }
                 if (!CryptographicOperations.FixedTimeEquals(original, Hash(credential)))
                     throw new UnauthorizedAccessException("Invalid agent identity or resume credential.");

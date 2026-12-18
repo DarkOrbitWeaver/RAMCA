@@ -28,7 +28,7 @@ internal sealed class PublicKeysDialog : Form
         rows.Controls.Add(header,0,0);
         status.AutoSize=false;status.Dock=DockStyle.Fill;rows.Controls.Add(status,0,1);
         list=new DataList<PublicInvitationInfo>(x=>[
-            x.Username??(x.Collaborative?"Unclaimed team":"Solo"),
+            x.EnrollmentCapacity > 0 ? $"Team enrollment ({x.EnrolledCount}/{x.EnrollmentCapacity})" : x.Username??(x.Collaborative?"Unclaimed agent":"Solo"),
             x.AuthorizedWorkspaces.Count > 1 ? $"{x.AuthorizedWorkspaces.Count} projects" : Path.GetFileName(x.Workspace),x.ExpiresUtc.ToLocalTime().ToString("g"),
             x.LastRequestUtc?.ToLocalTime().ToString("g")??"None"
         ],("Invitation / agent",190),("Project",170),("Expires",160),("Last request",160));
@@ -70,13 +70,13 @@ internal sealed class PublicKeysDialog : Form
         if(displayed==item&&detail.Text.Length>0)return;
         displayed=item;
         detail.Text=item is null?"Keys are never displayed or recovered here. Turning access off revokes all keys; enabling it does not restore them.":
-            $"Invitation ID: {item.Id}\nAuthorized projects: {string.Join(", ", item.AuthorizedWorkspaces)}\nMode: {(item.Collaborative?"Team · "+item.RoomName:"Solo")}   |   Created: {item.CreatedUtc.ToLocalTime():g}\nLast request includes invitation verification; it does not prove an AI chat is active.";
+            $"Invitation ID: {item.Id}\n{(item.EnrollmentCapacity>0?$"Team seats: {item.EnrolledCount}/{item.EnrollmentCapacity} · revoking this key revokes its issued agents.\n":item.EnrollmentParentId is not null?$"Enrollment: {item.EnrollmentParentId}\n":"")}Authorized projects: {string.Join(", ", item.AuthorizedWorkspaces)}\nMode: {(item.Collaborative?"Team · "+item.RoomName:"Solo")}   |   Created: {item.CreatedUtc.ToLocalTime():g}\nLast request includes invitation verification; it does not prove an AI chat is active.";
     }
 
     private void RevokeSelected()
     {
         if(busy||list.Current is not {} item)return;
-        if(!Dialogs.Confirm(this,"Revoke this invitation?","This key will stop working. Other invitations and the private tunnel remain unaffected.","Revoke key",Tone.Danger))return;
+        if(!Dialogs.Confirm(this,"Revoke this invitation?",item.EnrollmentCapacity>0?"This team invitation and all keys issued through it will stop working. Durable agent identities, tasks and candidates remain.":"This key will stop working. Other invitations and the private tunnel remain unaffected.","Revoke key",Tone.Danger))return;
         host.Universal.RevokeInvitation(item.Id);
         RefreshKeys();
     }

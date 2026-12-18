@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using LocalIdeBridge.Core;
 using LocalIdeBridge.Storage;
+using LocalIdeBridge.Protocols;
 
 namespace LocalIdeBridge.Execution;
 
@@ -154,6 +155,12 @@ public sealed partial class ProcessRunner
             StandardErrorEncoding = Encoding.UTF8
         };
 
+        // Scope Windows long-path support to this validated Git process, not global config.
+        if (OperatingSystem.IsWindows() && Path.GetFileNameWithoutExtension(resolvedExe).Equals("git",StringComparison.OrdinalIgnoreCase))
+        {
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add("core.longpaths=true");
+        }
         foreach (var arg in arguments)
             psi.ArgumentList.Add(arg);
 
@@ -414,15 +421,7 @@ public sealed partial class ProcessRunner
         var baseName = Path.GetFileNameWithoutExtension(executable);
         if (managedWorktree)
         {
-            bool IsManagedRoot(string path)
-            {
-                var full=WorkspaceGuard.NormalizeRoot(path);
-                var parent=WorkspaceGuard.NormalizeRoot(Path.Combine(_paths.SandboxDir,"ramca-candidates"));
-                var comparison=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
-                var id=Path.GetFileName(full);
-                return string.Equals(Path.GetDirectoryName(full),parent,comparison)&&
-                    id.Length==42&&id.StartsWith("candidate_",StringComparison.Ordinal)&&id.AsSpan(10).ToString().All(char.IsAsciiHexDigit);
-            }
+            bool IsManagedRoot(string path) => AgentCandidates.CandidateIdForRoot(_paths,path) is not null;
             var add=arguments.Count==5&&arguments[0]=="worktree"&&arguments[1]=="add"&&arguments[2]=="--detach"&&
                 IsManagedRoot(arguments[3])&&arguments[4].Length is 40 or 64&&arguments[4].All(char.IsAsciiHexDigit);
             var remove=arguments.Count==3&&arguments[0]=="worktree"&&arguments[1]=="remove"&&IsManagedRoot(arguments[2]);

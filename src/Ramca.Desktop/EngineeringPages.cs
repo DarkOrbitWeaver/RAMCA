@@ -664,7 +664,7 @@ internal sealed partial class MainWindow
         candidateIntegrateButton=Theme.Button("Integrate…",()=>_=IntegrateCandidate(),"merge",ButtonKind.Success,"Fast-forward main to the submitted commit after your local approval");
         candidateAskButton=Theme.Button("Ask Director",()=>_=AskCoordinator(),"chat",ButtonKind.Ghost,"Send the Director a private review or integration instruction");
         var more=MoreButton(new MenuEntry("Proposal details","info",ShowCandidateDetails),MenuEntry.Separator,new MenuEntry("Archive checkout…","archive",()=>_=ArchiveCandidate(),Kind:ButtonKind.Danger,
-            Blocked:()=>list.Current is null?"Select a candidate first.":null,Tip:"Remove a clean, integrated worktree; proposal history stays"));
+            Blocked:()=>list.Current is null?"Select a candidate first.":null,Tip:"Remove a clean integrated checkout or archive an empty failed creation; proposal history stays"));
         return Page("Proposed changes","Review submitted changes before adding them to your project.",
             candidateInspectorSplit=SplitView(list,DetailPanel(diff,candidateReviewButton,candidateIntegrateButton,candidateAskButton,more),480),
             Theme.Button("Applied edits",()=>Navigate("Changes"),"diff",ButtonKind.Secondary,"Return to the edit journal"),
@@ -691,7 +691,7 @@ internal sealed partial class MainWindow
         selectedCandidateId=key;candidatePreviewVersion++;
         if(c is null)candidateDiff.Clear("No proposed changes selected.");
         else if(c.SubmittedCommit is null)
-            candidateDiff.Clear(c.Title+"\n"+c.Username+" · "+Fmt.CandidateState(c.State).Label+"\n\nNo submitted commit to review yet.\n\nReported evidence (unverified):\n"+(c.Evidence??"None"));
+            candidateDiff.Clear(c.Title+"\n"+c.Username+" · "+Fmt.CandidateState(c.State).Label+"\n\nNo submitted commit to review yet.\n"+(c.FailureExecutionId is null?"":"Failure execution: "+c.FailureExecutionId+"\n")+"\nReported evidence (unverified):\n"+(c.Evidence??"None"));
         else candidateDiff.Clear("Loading proposed changes…");
         if(candidatePreviewTask is not {IsCompleted:false})candidatePreviewTask=LoadCandidatePreviewAsync();
     }
@@ -791,7 +791,7 @@ internal sealed partial class MainWindow
     private async Task ArchiveCandidate()
     {
         var c=candidateList?.Current;if(c is null)return;
-        if(!Dialogs.Confirm(this,"Archive candidate checkout?",c.Title+"\n\nRemoves the checkout only if it is clean and the exact submitted commit is preserved in main. Proposal history stays available. Nothing is force-deleted.","Archive verified checkout",Tone.Danger))return;
+        if(!Dialogs.Confirm(this,"Archive candidate checkout?",c.Title+"\n\nRemoves a checkout only if it is clean and the exact submitted commit is preserved in main, or archives a failed creation only if no checkout exists. Proposal history stays available. Nothing is force-deleted.","Archive verified checkout",Tone.Danger))return;
         await RunAction(async()=>{
             var result=await Host.Candidates.ArchiveForSupervisorAsync(c.Workspace,c.Id,lifetime.Token);
             if(!result.Success)throw new InvalidOperationException(result.Summary);

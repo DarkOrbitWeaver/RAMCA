@@ -161,6 +161,7 @@ internal static class Fmt
             case "submitted": return ("Awaiting review", Tone.Warning);
             case "integrated": return ("Integrated", Tone.Success);
             case "archived": return ("Archived", Tone.Muted);
+            case "creation_failed": return ("Creation failed", Tone.Danger);
             case "rejected":
             case "abandoned": return (Humanize(state), Tone.Danger);
             default: return (Humanize(state), Tone.Info);

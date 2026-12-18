@@ -280,7 +280,7 @@ internal sealed partial class MainWindow:Form
         var room=rooms.FirstOrDefault(r=>r.Id==roomId)??rooms.FirstOrDefault(r=>r.Name=="Engineering")??rooms.FirstOrDefault();
         var candidates=Host.Candidates.ListForSupervisor(ws).ToArray();
         var roots=new[]{ws}.Concat(candidates.OrderByDescending(c=>c.State!="archived").ThenByDescending(c=>c.UpdatedUtc)
-            .Take(255).Select(c=>Path.Combine(paths.SandboxDir,"ramca-candidates",c.Id))).ToArray();
+            .Take(255).Select(c=>AgentCandidates.WorktreePath(paths,c))).ToArray();
         T[] History<T>(Func<int,IReadOnlyList<T>> read) => Enumerable.Range(0,historyPageCount)
             .SelectMany(i=>read(i*100)).ToArray();
         var activeJobs=Host.Database.ListJobs(status:"running",limit:100,includeResult:false,workspaces:roots)
@@ -301,7 +301,7 @@ internal sealed partial class MainWindow:Form
     private static bool Same(string? a,string? b)=>string.Equals(a,b,StringComparison.OrdinalIgnoreCase);
     private string AgentName(string id)=>id=="owner"?"You":snapshot.Agents.FirstOrDefault(a=>a.Id==id)?.Name??(id.StartsWith("agent_")?Fmt.Short(id):"Direct / local");
     private string? AgentIdOrNull(string id)=>snapshot.Agents.Any(a=>a.Id==id)||id=="owner"?id:null;
-    private string RelativeCandidate(string ws)=>snapshot.Candidates.FirstOrDefault(c=>Same(Path.Combine(paths.SandboxDir,"ramca-candidates",c.Id),ws))?.Title??"Shared checkout";
+    private string RelativeCandidate(string ws)=>snapshot.Candidates.FirstOrDefault(c=>Same(AgentCandidates.WorktreePath(paths,c),ws))?.Title??"Shared checkout";
     private string WorkspaceName(string? path)=>path is null?"No workspace":snapshot.Workspaces.FirstOrDefault(w=>Same(w.Path,path))?.Name??Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
     private void ApplySnapshot(Snapshot s)
     {
@@ -426,7 +426,7 @@ internal sealed partial class MainWindow:Form
     {
         RamcaButton? button=null;
         var menu=Theme.Menu(
-            new MenuEntry("Team invitation","team",()=>_=QuickShare(true),"Ctrl+I",Tip:"Named identity on the shared board: chat, tasks, journaled edits, builds and private candidates. Shell needs the Director's approval."),
+            new MenuEntry("Team invitation","team",()=>_=QuickShare(true),"Ctrl+I",Tip:"One enrollment invitation for independent agents on the shared board: chat, tasks, journaled edits, builds and private candidates. Shell needs the Director's approval."),
             new MenuEntry("Solo invitation","user",()=>_=QuickShare(false),"Ctrl+Shift+I",Tip:"Direct workspace tools without the board. Best for a single helper."),
             new MenuEntry("Multi-workspace solo…","team",()=>_=QuickShareScoped(),Tip:"Explicitly authorize selected trusted workspaces, including all currently trusted projects if needed."),
             MenuEntry.Separator,
@@ -454,12 +454,14 @@ internal sealed partial class MainWindow:Form
     {
         await RunAction(async()=>{
             var ws=RequireWorkspace();
+            int seats=collaborative ? Dialogs.ChooseTeamSeats(this) ?? 0 : 0;
+            if(collaborative && seats==0)return;
             SetStatus("Preparing an authenticated HTTPS invitation…",Tone.Accent);
             void ShowProgress(string message){if(IsDisposed)return;try{BeginInvoke(()=>{if(!IsDisposed)SetStatus(message,Tone.Accent);});}catch(InvalidOperationException){}}
-            var invitation=await Host.Universal.ShareAsync(selected?.First()??ws,lifetime.Token,collaborative,snapshot.Room?.Name??"Engineering",ShowProgress,selected);
+            var invitation=await Host.Universal.ShareAsync(selected?.First()??ws,lifetime.Token,collaborative,snapshot.Room?.Name??"Engineering",ShowProgress,selected,teamSeats:seats);
             try{Clipboard.SetText(invitation.Instructions);}
             catch{invitation.Access.Revoke();throw;}
-            Notify((collaborative?"Team":"Solo")+" invitation copied. Paste it privately into an HTTP-capable AI chat.",Tone.Success);
+            Notify((collaborative?"Team":"Solo")+" invitation copied. Paste it privately into the intended HTTP-capable AI chat(s).",Tone.Success);
         });
     }
     private void TogglePause()
@@ -536,7 +538,7 @@ internal sealed partial class MainWindow:Form
         var enabled=Host.Universal.PublicEnabled;
         var count=Host.Universal.ActiveSessionCount;
         bool busy=publicAccessTask is {IsCompleted:false};
-        var label=busy?"Switching…":!enabled?"Public off":count==0?"Public ready":$"Public · {count}";
+        var label=busy?"Switching…":!enabled?"Public off":count==0?"Public ready":$"Public keys · {count}";
         var kind=enabled&&count>0?ButtonKind.Warning:enabled?ButtonKind.Secondary:ButtonKind.Ghost;
         if(publicSwitch.Text!=label||publicSwitch.Kind!=kind){publicSwitch.Text=label;publicSwitch.Kind=kind;publicSwitch.IconKey=enabled?"link":"lock";publicSwitch.Invalidate();}
         publicSwitch.BlockedReason=busy?"Updating public access…":null;

@@ -458,7 +458,7 @@ public sealed class SupervisorTui
         UniversalConnection? connection = null;
         try
         {
-            connection = await _host.Universal.ShareAsync(workspace, collaborative: collaborative, authorizedWorkspaces: selected).ConfigureAwait(false);
+            connection = await _host.Universal.ShareAsync(workspace, collaborative: collaborative, authorizedWorkspaces: selected, teamSeats: collaborative ? 4 : 0).ConfigureAwait(false);
             if (!connection.Access.IsActive) return;
             var (ok, _) = ConnectionInstructions.TryCopyToClipboard(connection.Instructions);
             if (!ok)

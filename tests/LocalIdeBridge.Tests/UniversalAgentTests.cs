@@ -268,4 +268,78 @@ public sealed class UniversalAgentTests
         Assert.Contains("Shared durable task ledger", lead.ToJsonString());
         Assert.Contains("Shared durable task ledger", worker.ToJsonString());
     }
+
+    [Fact]
+    public async Task TeamEnrollmentIsIsolatedRetryableResumableAndRevocable()
+    {
+        await using var sb = await TestSandbox.CreateAsync();
+        var gateway = sb.Host.Universal;
+        var url = await gateway.StartLocalAsync(default);
+        var (team, inviteKey) = gateway.Issue("disposable", collaborative:true, teamSeats:2);
+        using var invite = Client(url, inviteKey);
+        static string Nonce() => Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        static JsonNode Data(JsonNode body)
+        {
+            Assert.True(body["success"]!.GetValue<bool>(), body["errorCode"]?.ToString());
+            return body["data"]!;
+        }
+        var catalog = JsonNode.Parse(await invite.GetStringAsync("api/v1/tools?profile=full"))!;
+        Assert.Single(catalog["tools"]!.AsArray());
+        Assert.Equal("agent_join", catalog["tools"]![0]!["name"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.Forbidden, (await Call(invite, "project_context", new {})).Status);
+        string na=Nonce(), nb=Nonce();
+        var claims=await Task.WhenAll(Call(invite,"agent_join",new {username="LEAD",enrollmentNonce=na}),
+            Call(invite,"agent_join",new {username="LEAD",enrollmentNonce=nb}));
+        var a=Data(claims[0].Body); var b=Data(claims[1].Body);
+        string ak=a["accessKey"]!.GetValue<string>(), bk=b["accessKey"]!.GetValue<string>();
+        string aid=a["agent"]!["id"]!.GetValue<string>(), bid=b["agent"]!["id"]!.GetValue<string>();
+        Assert.NotEqual(ak,bk); Assert.NotEqual(aid,bid);
+        Assert.NotEqual(a["agent"]!["name"]!.GetValue<string>(),b["agent"]!["name"]!.GetValue<string>());
+        Assert.Equal(2,team.EnrolledCount);
+        using var ac=Client(url,ak); using var bc=Client(url,bk);
+        Assert.Equal(aid,JsonNode.Parse(await ac.GetStringAsync("api/v1/info"))!["agentId"]!.GetValue<string>());
+        Assert.Equal(bid,JsonNode.Parse(await bc.GetStringAsync("api/v1/info"))!["agentId"]!.GetValue<string>());
+        var replay=Data((await Call(invite,"agent_join",new {username="LEAD",enrollmentNonce=na})).Body);
+        Assert.Equal(ak,replay["accessKey"]!.GetValue<string>());
+        Assert.Equal(aid,replay["agent"]!["id"]!.GetValue<string>());
+        Assert.False((await Call(invite,"agent_join",new {username="IMPOSTOR",enrollmentNonce=na})).Body["success"]!.GetValue<bool>());
+        Assert.False((await Call(invite,"agent_join",new {username="LEAD",enrollmentNonce=Nonce(),agentId=aid,resumeCredential="invalid"})).Body["success"]!.GetValue<bool>());
+        Assert.Equal("team_full",(await Call(invite,"agent_join",new {username="THIRD",enrollmentNonce=Nonce()})).Body["errorCode"]!.GetValue<string>());
+        var resumed=Data((await Call(invite,"agent_join",new {username="LEAD",enrollmentNonce=Nonce(),agentId=aid,
+            resumeCredential=a["resumeCredential"]!.GetValue<string>()})).Body);
+        Assert.Equal(aid,resumed["agent"]!["id"]!.GetValue<string>());
+        var newKey=resumed["accessKey"]!.GetValue<string>();
+        Assert.NotEqual(ak,newKey);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await ac.GetAsync("api/v1/info")).StatusCode);
+        using var resumedClient=Client(url,newKey);
+        Assert.Equal(HttpStatusCode.OK,(await resumedClient.GetAsync("api/v1/info")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,(await bc.GetAsync("api/v1/info")).StatusCode);
+        team.Revoke();
+        Assert.Equal(HttpStatusCode.Unauthorized,(await resumedClient.GetAsync("api/v1/info")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await bc.GetAsync("api/v1/info")).StatusCode);
+    }
+
+    [Fact]
+    public async Task TeamResumeRotatesInsteadOfConsumingAnExtraGlobalSlot()
+    {
+        await using var sb=await TestSandbox.CreateAsync();
+        var gateway=sb.Host.Universal;
+        var url=await gateway.StartLocalAsync(default);
+        var (_,key)=gateway.Issue("disposable",collaborative:true,teamSeats:15);
+        using var invite=Client(url,key);
+        static string Nonce()=>Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        var first=(await Call(invite,"agent_join",new {username="AGENT",enrollmentNonce=Nonce()})).Body;
+        Assert.True(first["success"]!.GetValue<bool>());
+        var data=first["data"]!;
+        using var old=Client(url,data["accessKey"]!.GetValue<string>());
+        for(int i=0;i<14;i++) gateway.Issue("disposable");
+        Assert.Equal(16,gateway.ActiveSessionCount);
+        var resumed=(await Call(invite,"agent_join",new{username="AGENT",enrollmentNonce=Nonce(),
+            agentId=data["agent"]!["id"]!.GetValue<string>(),resumeCredential=data["resumeCredential"]!.GetValue<string>()})).Body;
+        Assert.True(resumed["success"]!.GetValue<bool>(),resumed["errorCode"]?.ToString());
+        Assert.Equal(16,gateway.ActiveSessionCount);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await old.GetAsync("api/v1/info")).StatusCode);
+        using var current=Client(url,resumed["data"]!["accessKey"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.OK,(await current.GetAsync("api/v1/info")).StatusCode);
+    }
 }

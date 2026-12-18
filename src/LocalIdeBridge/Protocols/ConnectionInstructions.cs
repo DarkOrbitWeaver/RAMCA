@@ -89,7 +89,7 @@ public sealed class ConnectionInstructions
     }
 
     /// <summary>Contains a temporary secret; copy directly to the clipboard, never persist or log.</summary>
-    public static string BuildUniversalInstructions(string endpoint, string workspace, string key, DateTimeOffset expiresUtc, bool collaborative = false, IReadOnlyList<string>? authorizedWorkspaces = null)
+    public static string BuildUniversalInstructions(string endpoint, string workspace, string key, DateTimeOffset expiresUtc, bool collaborative = false, IReadOnlyList<string>? authorizedWorkspaces = null, int teamSeats = 0)
     {
         bool multi = authorizedWorkspaces is { Count: > 1 };
         string scope = multi ? "Authorized workspaces:\n" + string.Join("\n", authorizedWorkspaces!) : "Authorized workspace: " + workspace;
@@ -115,6 +115,7 @@ public sealed class ConnectionInstructions
                 Do not spin on empty polls or pretend to be active after the chat ends.
                 All source edits require exact version hashes.
                 Use agent_history and revert_edit for your own changes.
+                For competing A/B branches or parallel independent experiments, do not edit the shared checkout. Each participant creates its own candidate. Discarding an AI answer does not roll back external changes.
                 For isolated experiments call candidate_create, then send X-RAMCA-Candidate with the returned ID on engineering calls (omit that header for board and review calls).
                 Commit within the private worktree, then candidate_submit with test evidence.
                 Coordinator can review or combine submitted candidates, prepare a private inverse of integrated work with candidate_create undoCandidateId, and request candidate_integrate; only local owner approval can fast-forward clean main.
@@ -132,6 +133,26 @@ public sealed class ConnectionInstructions
             modeInstructions = "SOLO MODE: call workspace_list, then project_context for the intended authorized workspace. Coordinate with the owner if other agents are active.";
         }
 
+        if (teamSeats > 0)
+        {
+            modeInstructions = """
+                TEAM ENROLLMENT: this shared invitation is NOT your agent identity. It has a limited number of seats.
+                EACH independent chat, A/B branch, and subagent that will act on RAMCA must enroll separately.
+                Never reuse a parent or sibling's private key or nonce; use the original team invitation instead.
+                Before any project call, generate and privately retain a random 64-hex-character enrollmentNonce
+                (for example Python secrets.token_hex(32)). POST agent_join with username and enrollmentNonce.
+                Read data.accessKey, data.agent.id, data.agent.name and data.resumeCredential from the successful response.
+                RAMCA may assign a unique display name if another agent requested the same name. Use the assigned identity.
+                Switch Authorization to YOUR returned accessKey on every subsequent request. Never share it, the nonce, or the resume credential with teammates or the board.
+                If enrollment's reply is lost, retry the exact original enrollment request with the SAME nonce.
+                In a replacement chat, resume your existing identity using agentId and resumeCredential with a NEW nonce; a name alone never proves identity.
+                Save these credentials in private durable client state if available. If unavailable, ask the owner for a one-use resume invitation rather than guessing credentials or impersonating someone.
+                """ + "\n" + modeInstructions.Replace("first call agent_join with a unique username", "use your enrolled identity").Replace(" (e.g. CLAUDE, QWEN, AGENT123)", "");
+        }
+        string keyLabel = teamSeats > 0 ? $"Team enrollment key ({teamSeats} seats)" : "Temporary access key";
+        string exampleTool = teamSeats > 0 ? "agent_join" : "project_context";
+        if (teamSeats > 0) exampleArgs = "{\"username\":\"YOUR_UNIQUE_NAME\",\"enrollmentNonce\":\"YOUR_PRIVATE_64_HEX_NONCE\"}";
+
         return $$"""
         # RAMCA — Universal AI Agent Connection
 
@@ -144,14 +165,14 @@ public sealed class ConnectionInstructions
         Compact tool catalog: GET {{endpoint}}/api/v1/tools (use tool_discover for specialist schemas)
         OpenAPI: GET {{endpoint}}/openapi.json
         {{scope}}
-        Temporary access key (keep secret, never echo or put in a URL): {{key}}
+        {{keyLabel}} (keep secret, never echo or put in a URL): {{key}}
         Expires UTC: {{expiresUtc:O}}
 
         Send Authorization: Bearer <the temporary access key above> with EVERY request.
         For example, using curl (substitute the exact temporary access key above):
         curl -sS -H "Authorization: Bearer <KEY>" "{{endpoint}}/api/v1/info"
         curl -sS -H "Authorization: Bearer <KEY>" "{{endpoint}}/api/v1/tools"
-        curl -sS -X POST -H "Authorization: Bearer <KEY>" -H "Content-Type: application/json" -d '{{exampleArgs}}' "{{endpoint}}/api/v1/tools/project_context/invoke"
+        curl -sS -X POST -H "Authorization: Bearer <KEY>" -H "Content-Type: application/json" -d '{{exampleArgs}}' "{{endpoint}}/api/v1/tools/{{exampleTool}}/invoke"
 
         To invoke ANY authorized core or discovered tool:
         POST {{endpoint}}/api/v1/tools/<tool_name>/invoke

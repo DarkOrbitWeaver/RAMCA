@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -16,7 +18,7 @@ namespace LocalIdeBridge.Protocols;
 
 public sealed record UniversalConnection(string Instructions, UniversalAgentAccess Access);
 public sealed record PublicInvitationInfo(string Id, string Workspace, bool Collaborative, string RoomName,
-    string? Username, DateTimeOffset CreatedUtc, DateTimeOffset ExpiresUtc, DateTimeOffset? LastRequestUtc, IReadOnlyList<string> AuthorizedWorkspaces);
+    string? Username, DateTimeOffset CreatedUtc, DateTimeOffset ExpiresUtc, DateTimeOffset? LastRequestUtc, IReadOnlyList<string> AuthorizedWorkspaces, int EnrollmentCapacity, int EnrolledCount, string? EnrollmentParentId);
 
 /// <summary>On-demand HTTP-only listener. The public tunnel never forwards to
 /// the normal MCP/HTTP listener, and never accepts the permanent RAMCA key.</summary>
@@ -57,7 +59,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
 
     public PublicInvitationInfo[] ListActiveInvitations()
     {
-        lock (_gate) return _sessions.Where(s=>s.IsActive).Select(s=>new PublicInvitationInfo(s.Id,s.Workspace,s.Collaborative,s.RoomName,s.Username,s.CreatedUtc,s.ExpiresUtc,s.LastRequestUtc,s.AuthorizedWorkspaces)).ToArray();
+        lock (_gate) return _sessions.Where(s=>s.IsActive).Select(s=>new PublicInvitationInfo(s.Id,s.Workspace,s.Collaborative,s.RoomName,s.Username,s.CreatedUtc,s.ExpiresUtc,s.LastRequestUtc,s.AuthorizedWorkspaces,s.EnrollmentCapacity,s.EnrolledCount,s.EnrollmentParentId)).ToArray();
     }
 
     public bool RevokeInvitation(string id)
@@ -110,7 +112,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
         get { lock (_gate) return _sessions.Count(s => s.IsActive); }
     }
 
-    public async Task<UniversalConnection> ShareAsync(string workspace, CancellationToken ct = default, bool collaborative = false,string roomName="Engineering", Action<string>? progress = null, IReadOnlyCollection<string>? authorizedWorkspaces = null)
+    public async Task<UniversalConnection> ShareAsync(string workspace, CancellationToken ct = default, bool collaborative = false,string roomName="Engineering", Action<string>? progress = null, IReadOnlyCollection<string>? authorizedWorkspaces = null, int teamSeats = 0)
     {
         var root = _guard.ResolveTrustedWorkspace(workspace);
         var authorizedRoots = ResolveScope(root, collaborative, authorizedWorkspaces);
@@ -138,7 +140,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             async Task<UniversalConnection> PublishAsync(string endpoint, TimeSpan verifyTimeout)
             {
                 _publicUrl = endpoint;
-                var (access, key) = Issue(root, collaborative, roomName, authorizedRoots);
+                var (access, key) = Issue(root, collaborative, roomName, authorizedRoots, teamSeats);
                 issued = access;
                 try
                 {
@@ -146,7 +148,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
                     token.ThrowIfCancellationRequested();
                     if (!_tunnel.IsRunning || !access.IsActive)
                         throw new IOException("Public tunnel ended during verification.");
-                    return new UniversalConnection(ConnectionInstructions.BuildUniversalInstructions(endpoint, root, key, access.ExpiresUtc, collaborative, access.AuthorizedWorkspaces)+(collaborative?"\nBoard room: "+access.RoomName+" (bound by the server).":""), access);
+                    return new UniversalConnection(ConnectionInstructions.BuildUniversalInstructions(endpoint, root, key, access.ExpiresUtc, collaborative, access.AuthorizedWorkspaces, access.EnrollmentCapacity)+(collaborative?"\nBoard room: "+access.RoomName+" (bound by the server).":""), access);
                 }
                 catch
                 {
@@ -205,7 +207,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
 
     // Local code only, not an HTTP endpoint. Also allows deterministic testing
     // without a third-party tunnel or exposing a real workspace to the internet.
-    public (UniversalAgentAccess Access, string Key) Issue(string workspace, bool collaborative = false,string roomName="Engineering", IReadOnlyCollection<string>? authorizedWorkspaces = null)
+    public (UniversalAgentAccess Access, string Key) Issue(string workspace, bool collaborative = false,string roomName="Engineering", IReadOnlyCollection<string>? authorizedWorkspaces = null, int teamSeats = 0)
     {
         var root = _guard.ResolveTrustedWorkspace(workspace);
         var authorizedRoots = ResolveScope(root, collaborative, authorizedWorkspaces);
@@ -216,7 +218,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             _sessions.RemoveAll(s => !s.IsActive);
             if (_sessions.Count >= 16)
                 throw new InvalidOperationException("16 universal sessions are already active; press V to revoke them.");
-            var issued = UniversalAgentAccess.Create(root, TimeSpan.FromHours(12),collaborative,roomName,authorizedRoots);
+            var issued = UniversalAgentAccess.Create(root, TimeSpan.FromHours(12),collaborative,roomName,authorizedRoots,teamSeats);
             _sessions.Add(issued.Access);
             return issued;
         }
@@ -297,7 +299,8 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
         {
             var session = UniversalAgentAccess.Current!;
             return Results.Json(new { ok = true, sessionId = session.Id, workspace = session.Workspace, authorizedWorkspaces = session.AuthorizedWorkspaces,
-                requiresExplicitWorkspace = session.IsMultiWorkspace,
+                requiresExplicitWorkspace = session.IsMultiWorkspace, enrollmentOnly = session.EnrollmentOnly,
+                enrollmentCapacity = session.EnrollmentCapacity, enrolledCount = session.EnrolledCount,
                 expiresUtc = session.ExpiresUtc, transport = "http-json", collaborative = session.Collaborative, agentId = session.AgentId, username = session.Username, roomId = session.RoomId }, AppConfig.JsonOptions);
         });
         app.MapGet("/api/v1/tools", (HttpContext context) =>
@@ -355,6 +358,22 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             catch (JsonException) { return Error("malformed_json", "Request body must be valid JSON.", 400); }
             catch (Microsoft.AspNetCore.Http.BadHttpRequestException ex) when (ex.StatusCode == 413)
             { return Error("payload_too_large", "Request body exceeds the configured cap.", 413); }
+
+            if (session.EnrollmentOnly)
+            {
+                if (!toolName.Equals("agent_join", StringComparison.OrdinalIgnoreCase))
+                    return Error("enrollment_only", "Join with a private enrollment nonce first, then use the returned accessKey for engineering calls.", 403);
+                if (context.Request.Headers.ContainsKey("X-RAMCA-Candidate") || context.Request.Headers.ContainsKey("X-RAMCA-Operation-Id"))
+                    return Error("invalid_arguments", "Enroll directly; do not wrap an enrollment request in a candidate or operation ID.", 400);
+                if (context.Request.Headers.TryGetValue("X-RAMCA-Workspace", out var enrollmentHeader))
+                {
+                    if (enrollmentHeader.Count != 1 || !MatchesEnrollmentWorkspace(session, enrollmentHeader.ToString()))
+                        return Error("workspace_conflict", "This team enrollment is bound to its project.", 403);
+                }
+                var enrolled = await EnrollAsync(session, args, context.RequestAborted);
+                return Results.Json(enrolled, AppConfig.JsonOptions, statusCode: enrolled.Success ? 200 :
+                    enrolled.ErrorCode is "invalid_arguments" or "invalid_username" ? 400 : 403);
+            }
 
             IDisposable? candidateScope=null;
             var candidateHeader=context.Request.Headers["X-RAMCA-Candidate"].FirstOrDefault();
@@ -439,6 +458,114 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             return _localUrl;
         }
         catch { await app.DisposeAsync(); throw; }
+    }
+
+    private bool MatchesEnrollmentWorkspace(UniversalAgentAccess parent, string requested)
+    {
+        try { return parent.SameWorkspace(_guard.ResolveTrustedWorkspace(requested)); }
+        catch (WorkspaceViolationException) { return false; }
+    }
+
+    // Public team key is enrollment-only. Each distinct identity receives an
+    // independent bearer key; a secret nonce makes lost-response retries safe.
+    private async Task<ToolResult> EnrollAsync(UniversalAgentAccess parent, JsonObject request, CancellationToken ct)
+    {
+        string username, nonce, fingerprint, nonceHash;
+        JsonObject args;
+        try
+        {
+            args = (JsonObject)request.DeepClone();
+            if (args.TryGetPropertyValue("workspace", out var ws))
+            {
+                if (ws is not JsonValue w || !w.TryGetValue<string>(out var value) || !MatchesEnrollmentWorkspace(parent, value))
+                    return ToolResult.Fail("workspace_conflict", "This team enrollment is bound to its project.");
+                args.Remove("workspace");
+            }
+            username = args.RequireRawString("username").Trim();
+            nonce = args.RequireRawString("enrollmentNonce").ToLowerInvariant();
+            if (nonce.Length != 64 || !nonce.All(char.IsAsciiHexDigit))
+                return ToolResult.Fail("invalid_arguments", "Generate and save a private 32-byte random enrollment nonce (64 hex characters).");
+            args.Remove("enrollmentNonce");
+            if (args.Any(p => p.Key is not ("username" or "agentId" or "resumeCredential" or "inviteCode")))
+                return ToolResult.Fail("invalid_arguments", "Unexpected enrollment argument; use the live agent_join schema.");
+            args["username"] = username;
+            // Keep only hashes, never the source enrollment nonce or resume credential.
+            static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+            fingerprint = Hash(JsonSerializer.Serialize(new[]{username,args.OptionalString("agentId"),args.OptionalString("resumeCredential"),args.OptionalString("inviteCode")}));
+            nonceHash = Hash(nonce);
+        }
+        catch (ArgumentException ex) { return ToolResult.Fail("invalid_arguments", ex.Message); }
+
+        await parent.EnrollmentGate.WaitAsync(ct);
+        UniversalAgentAccess? child = null;
+        bool recorded = false;
+        try
+        {
+            if (!parent.IsActive || !MatchesEnrollmentWorkspace(parent,parent.Workspace))
+                return ToolResult.Fail("authorization_required", "Team invitation expired, revoked or its workspace is no longer trusted.");
+            string key = parent.EnrollmentKey(nonce);
+            if (parent.FindEnrollment(nonceHash) is { } existing)
+            {
+                if (existing.Fingerprint != fingerprint)
+                    return ToolResult.Fail("enrollment_conflict", "This nonce is bound to a different enrollment request.");
+                if (!existing.Child.IsActive)
+                    return ToolResult.Fail("enrollment_revoked", "This agent connection was revoked. Resume with its private credential and a new nonce, or ask the owner.");
+                // Re-read the same attached identity without replaying a board resume.
+                using var replayScope = existing.Child.Enter();
+                var replay = await _registry.InvokeClientAsync("agent_join", new JsonObject { ["username"] = existing.Child.Username },
+                    parent.Workspace, null, ct);
+                return WithAgentKey(replay, key);
+            }
+
+            var resumeId = args.OptionalString("agentId");
+            if (parent.EnrolledCount >= parent.EnrollmentCapacity && (resumeId is null || !parent.HasEnrolled(resumeId)))
+                return ToolResult.Fail("team_full", "All team seats are claimed. Ask the owner for a new invitation; existing members may resume using their private resume credential.");
+            lock (_gate)
+            {
+                RequirePublicEnabled();
+                _sessions.RemoveAll(s => !s.IsActive);
+                // A credential rotation may temporarily use an extra slot: it
+                // replaces an active identity rather than consuming another seat.
+                bool replacing = resumeId is not null && _sessions.Any(s => s.AgentId == resumeId && s.SameWorkspace(parent.Workspace) && s.IsActive);
+                if (_sessions.Count >= 16 && !replacing) return ToolResult.Fail("invitation_capacity", "Too many active public credentials. Ask the owner to revoke unused invitations.");
+                child = parent.CreateEnrolledAccess(key);
+                _sessions.Add(child);
+            }
+            using var childScope = child.Enter();
+            var joined = await _registry.InvokeClientAsync("agent_join", args, parent.Workspace, null, ct);
+            if (!joined.Success) return joined;
+            parent.RecordEnrollment(nonceHash, fingerprint, child);
+            // Authenticated identity rotation supersedes prior HTTP attachments,
+            // including ones issued by a different team invitation.
+            lock (_gate)
+            {
+                foreach (var old in _sessions.Where(s => s != child && s.AgentId == child.AgentId))
+                    old.Revoke();
+                _sessions.RemoveAll(s => !s.IsActive);
+            }
+            recorded = true;
+            return WithAgentKey(joined, key);
+        }
+        catch (UnauthorizedAccessException ex) { return ToolResult.Fail("authorization_required", ex.Message); }
+        catch (InvalidOperationException ex) { return ToolResult.Fail("enrollment_unavailable", ex.Message); }
+        finally
+        {
+            if (child is not null && !recorded)
+            {
+                child.Revoke();
+                lock (_gate) _sessions.Remove(child);
+            }
+            parent.EnrollmentGate.Release();
+        }
+    }
+
+    private static ToolResult WithAgentKey(ToolResult joined, string key)
+    {
+        if (!joined.Success) return joined;
+        var data = JsonSerializer.SerializeToNode(joined.Data, AppConfig.JsonOptions)!.AsObject();
+        data["accessKey"] = key;
+        data["next"] = "Use accessKey as Authorization: Bearer for every subsequent request. Save agent.id, resumeCredential and your enrollmentNonce privately. The team key is enrollment-only. Call agent_resume.";
+        return joined with { Data = data };
     }
 
     private static IResult Error(string code, string message, int status) =>

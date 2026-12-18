@@ -1,4 +1,5 @@
 using LocalIdeBridge.Core;
+using LocalIdeBridge.Protocols;
 
 namespace Ramca.Desktop;
 
@@ -65,8 +66,7 @@ internal sealed class SetupDialog:Form
             path=WorkspaceGuard.NormalizeRoot(path);
             using var guard=new WorkspaceGuard(paths,config);
             guard.ValidateTrustableDirectory(path);
-            if(WorkspaceGuard.IsEqualOrInside(path,Path.Combine(paths.SandboxDir,"ramca-candidates"))||
-                WorkspaceGuard.IsEqualOrInside(Path.Combine(paths.SandboxDir,"ramca-candidates"),path))
+            if(AgentCandidates.OverlapsManagedStorage(paths,path))
                 throw new ArgumentException("Choose an ordinary project, not the managed candidate area.");
             if(string.IsNullOrWhiteSpace(alias.Text)||alias.Text.Any(char.IsControl))throw new ArgumentException("Enter a valid workspace name.");
             if(!Directory.Exists(path))
