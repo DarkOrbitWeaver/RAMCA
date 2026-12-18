@@ -454,8 +454,9 @@ internal sealed partial class MainWindow:Form
     {
         await RunAction(async()=>{
             var ws=RequireWorkspace();
-            SetStatus("Preparing and verifying an authenticated HTTPS invitation…",Tone.Accent);
-            var invitation=await Host.Universal.ShareAsync(selected?.First()??ws,lifetime.Token,collaborative,snapshot.Room?.Name??"Engineering",selected);
+            SetStatus("Preparing an authenticated HTTPS invitation…",Tone.Accent);
+            void ShowProgress(string message){if(IsDisposed)return;try{BeginInvoke(()=>{if(!IsDisposed)SetStatus(message,Tone.Accent);});}catch(InvalidOperationException){}}
+            var invitation=await Host.Universal.ShareAsync(selected?.First()??ws,lifetime.Token,collaborative,snapshot.Room?.Name??"Engineering",ShowProgress,selected);
             try{Clipboard.SetText(invitation.Instructions);}
             catch{invitation.Access.Revoke();throw;}
             Notify((collaborative?"Team":"Solo")+" invitation copied. Paste it privately into an HTTP-capable AI chat.",Tone.Success);

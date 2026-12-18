@@ -274,7 +274,7 @@ public sealed class AgentCandidates(PortablePaths paths,AppConfig config,Workspa
                     }
                     foreach(var source in selected)
                     {
-                        var merge=await Git(root,["-c","user.name=RAMCA Integration","-c","user.email=ramca@local.invalid","-c","commit.gpgsign=false","merge","--no-ff","--no-edit",source.SubmittedCommit!],ct,16384);
+                        var merge=await Git(root,["-c","user.useConfigOnly=true","merge","--no-ff","--no-edit",source.SubmittedCommit!],ct,16384);
                         if(merge.ExitCode!=0) {mergeFailure=source.Id;break;}
                     }
                 }

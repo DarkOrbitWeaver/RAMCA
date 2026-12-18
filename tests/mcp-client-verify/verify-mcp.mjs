@@ -122,7 +122,8 @@ try {
 
   // Initialize Git repository and baseline commit
   await client.callTool({ name: "git_branch", arguments: { action: "init", name: "main" } });
-  await client.callTool({ name: "git_commit", arguments: { message: "chore: initial project", stageAll: true } });
+  const seed = await client.callTool({ name: "git_commit", arguments: { message: "chore: initial project", stageAll: true, authorName: "Fixture", authorEmail: "fixture@local.invalid" } });
+  if (seed.isError) throw new Error("Initial git commit failed");
 
   // Step 4: Read source file
   const readRes = await client.callTool({ name: "read_file", arguments: { path: "Slugifier.cs" } });
@@ -177,7 +178,7 @@ try {
   // Step 9: Create local Git commit
   const commitRes = await client.callTool({
     name: "git_commit",
-    arguments: { message: "fix: replace spaces with hyphens in Slugifier.ToSlug", stageAll: true },
+    arguments: { message: "fix: replace spaces with hyphens in Slugifier.ToSlug", stageAll: true, authorName: "Fixture", authorEmail: "fixture@local.invalid" },
   });
   if (commitRes.isError) throw new Error("git_commit failed");
   const commitSha = commitRes.structuredContent.data.shortSha;

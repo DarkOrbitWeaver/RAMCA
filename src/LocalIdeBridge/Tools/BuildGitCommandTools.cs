@@ -696,24 +696,35 @@ public static class BuildGitCommandTools
                             "The Git index already contains staged changes. Specify paths to avoid including them, or explicitly set allowPreviouslyStaged=true after reviewing them.");
                 }
 
+                // Respect Git's configured identity and signing policy. Never invent an identity.
+                var commitArgs = new List<string> { "-c", "user.useConfigOnly=true" };
+                foreach (var (key, parameter) in new[] { ("user.name", "authorName"), ("user.email", "authorEmail") })
+                {
+                    var configured = await runner.RunAsync("git", "git", ["config", "--get", key],
+                        ws, timeoutSeconds: 10, ct: ct, stdoutCaptureLimit: 4096);
+                    if (configured.ExitCode == 0 && !string.IsNullOrWhiteSpace(configured.StdoutCapture)) continue;
+                    var fallback = args.OptionalString(parameter, "");
+                    if (string.IsNullOrWhiteSpace(fallback))
+                        return ToolResult.Fail("git_identity_required", $"Configure Git {key} before committing.");
+                    commitArgs.AddRange(["-c", $"{key}={fallback}"]);
+                }
+
+                foreach (var identity in new[] { "GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT" })
+                {
+                    var checkArgs = commitArgs.Concat(new[] { "var", identity }).ToArray();
+                    var check = await runner.RunAsync("git", "git", checkArgs, ws, timeoutSeconds: 10, ct: ct);
+                    if (check.ExitCode != 0)
+                        return ToolResult.Fail("git_identity_required",
+                            "Configure your Git user.name and user.email before committing.");
+                }
+
                 if (stageAll)
                 {
                     var addRes = await runner.RunAsync("git", "git", ["add", "-A"], ws, timeoutSeconds: 30, ct: ct);
                     if (addRes.ExitCode != 0) return FormatCommandResult(addRes);
                 }
 
-                // Ensure git user.name/email exist or supply per-command -c fallback so unattended commits never fail.
-                var commitArgs = new List<string>();
-                var nameCheck = await runner.RunAsync("git", "git", ["config", "user.name"], ws, timeoutSeconds: 10, ct: ct);
-                if (nameCheck.ExitCode != 0)
-                {
-                    commitArgs.Add("-c");
-                    commitArgs.Add($"user.name={args.OptionalString("authorName", "LocalIdeBridge User")}");
-                    commitArgs.Add("-c");
-                    commitArgs.Add($"user.email={args.OptionalString("authorEmail", "user@local.invalid")}");
-                }
-
-                commitArgs.AddRange(["-c", "commit.gpgsign=false", "commit"]);
+                commitArgs.Add("commit");
                 if (selectedPaths.Count > 0)
                 {
                     commitArgs.Add("--only"); // Ignore unrelated paths already staged in the index.

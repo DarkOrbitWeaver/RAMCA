@@ -380,7 +380,7 @@ public sealed class EditingAndGitTests
         Assert.Contains("+Updated line", gdiffStr);
 
         var commit2 = await sb.Host.Registry.InvokeAsync("git_commit",
-            new JsonObject { ["message"] = "Update readme", ["stageAll"] = true });
+            new JsonObject { ["message"] = "Update readme", ["stageAll"] = true, ["authorName"] = "Test User", ["authorEmail"] = "test@example.com" });
         Assert.True(commit2.Success);
 
         // Save named checkpoint.

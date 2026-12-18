@@ -382,7 +382,7 @@ public sealed class ProtocolWorkflowAndE2ETests
         var commit = await McpCallAsync("tools/call", new
         {
             name = "git_commit",
-            arguments = new { message = "fix: add operands in MathOps.Add", stageAll = true }
+            arguments = new { message = "fix: add operands in MathOps.Add", stageAll = true, authorName = "Dev", authorEmail = "dev@local" }
         }, sid);
         Assert.False(commit["result"]!["isError"]!.GetValue<bool>());
 

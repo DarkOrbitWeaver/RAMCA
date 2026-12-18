@@ -110,7 +110,7 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
         get { lock (_gate) return _sessions.Count(s => s.IsActive); }
     }
 
-    public async Task<UniversalConnection> ShareAsync(string workspace, CancellationToken ct = default, bool collaborative = false,string roomName="Engineering", IReadOnlyCollection<string>? authorizedWorkspaces = null)
+    public async Task<UniversalConnection> ShareAsync(string workspace, CancellationToken ct = default, bool collaborative = false,string roomName="Engineering", Action<string>? progress = null, IReadOnlyCollection<string>? authorizedWorkspaces = null)
     {
         var root = _guard.ResolveTrustedWorkspace(workspace);
         var authorizedRoots = ResolveScope(root, collaborative, authorizedWorkspaces);
@@ -135,32 +135,57 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             }
 
             var local = await StartLocalAsync(token);
-            for (int attempt = 0; ; attempt++)
+            async Task<UniversalConnection> PublishAsync(string endpoint, TimeSpan verifyTimeout)
             {
-                var endpoint = await _tunnel.StartAsync(local, token, preferHttp2: attempt > 0);
                 _publicUrl = endpoint;
-                var (access, key) = Issue(root,collaborative,roomName,authorizedRoots);
+                var (access, key) = Issue(root, collaborative, roomName, authorizedRoots);
                 issued = access;
                 try
                 {
-                    await VerifyPublicEndpointAsync(endpoint, access, key, token);
+                    await VerifyPublicEndpointAsync(endpoint, access, key, verifyTimeout, progress, token);
                     token.ThrowIfCancellationRequested();
                     if (!_tunnel.IsRunning || !access.IsActive)
-                        throw new IOException("Quick Tunnel ended during verification.");
+                        throw new IOException("Public tunnel ended during verification.");
                     return new UniversalConnection(ConnectionInstructions.BuildUniversalInstructions(endpoint, root, key, access.ExpiresUtc, collaborative, access.AuthorizedWorkspaces)+(collaborative?"\nBoard room: "+access.RoomName+" (bound by the server).":""), access);
                 }
-                catch (IOException) when (attempt == 0 && !token.IsCancellationRequested)
+                catch
                 {
                     access.Revoke();
-                    // Retry a failed first connection with a fresh public hostname,
-                    // but never disrupt an existing agent to recover a new copy.
-                    if (ActiveSessionCount != 0) throw;
-                    _tunnel.Stop();
-                    _publicUrl = null;
                     issued = null;
-                    await Task.Delay(500, token);
+                    throw;
                 }
             }
+
+            Exception? quickFailure = null;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    var endpoint = await _tunnel.StartAsync(local, token, preferHttp2: attempt > 0);
+                    // Cloudflare can take up to about 15 minutes to publish a new
+                    // Quick Tunnel hostname in DNS. Keep this tunnel alive and wait
+                    // for it. A restart creates a new hostname and the wait starts over.
+                    return await PublishAsync(endpoint, TimeSpan.FromMinutes(15));
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException && !token.IsCancellationRequested)
+                {
+                    quickFailure ??= ex;
+                    // Never disrupt an existing agent to recover a new copy.
+                    if (ActiveSessionCount != 0) throw;
+                    _publicUrl = null;
+                    // Retry only when the tunnel process itself failed or exited.
+                    // A hostname that is still waiting for DNS is not restarted.
+                    bool exited = !_tunnel.IsRunning;
+                    _tunnel.Stop();
+                    if (attempt == 0 && exited)
+                    {
+                        await Task.Delay(250, token);
+                        continue;
+                    }
+                    throw;
+                }
+            }
+            throw new IOException("Could not publish the public HTTPS endpoint. Cloudflare Quick Tunnel failed: " + quickFailure?.Message);
         }
         catch
         {
@@ -419,38 +444,74 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
     private static IResult Error(string code, string message, int status) =>
         Results.Json(new { success = false, errorCode = code, errorMessage = message }, statusCode: status);
 
-    private static async Task VerifyPublicEndpointAsync(string endpoint, UniversalAgentAccess access, string key, CancellationToken ct)
+    private static async Task VerifyPublicEndpointAsync(string endpoint, UniversalAgentAccess access, string key, TimeSpan verifyTimeout, Action<string>? progress, CancellationToken ct)
     {
-        // ParseEndpoint only returns the official trycloudflare.com HTTPS hostname.
+        // ParseEndpoint only returns a validated provider HTTPS hostname.
         // Never follow redirects with a credential, even if a tunnel is misconfigured.
         using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
-        { Timeout = TimeSpan.FromSeconds(5) };
+        { Timeout = Timeout.InfiniteTimeSpan };
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(40));
-        string lastStatus = "not reachable";
+        deadline.CancelAfter(verifyTimeout);
+        var host = new Uri(endpoint).Host;
+        string lastStatus = "hostname not yet in DNS";
+        bool? lastDnsReady = null;
         while (!deadline.IsCancellationRequested)
         {
-            if (!access.IsActive) throw new IOException("Quick Tunnel connection ended before verification.");
+            if (!access.IsActive) throw new IOException("Public tunnel connection ended before verification.");
+            bool dnsReady;
             try
             {
+                await System.Net.Dns.GetHostAddressesAsync(host, deadline.Token);
+                dnsReady = true;
+            }
+            catch (System.Net.Sockets.SocketException)
+            {
+                // A new Quick Tunnel hostname can stay NXDOMAIN for several minutes
+                // while Cloudflare publishes it. Wait for the record instead of failing.
+                dnsReady = false;
+                lastStatus = "Cloudflare has not published the public hostname in DNS yet";
+    
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
+            if (lastDnsReady != dnsReady)
+            {
+                lastDnsReady = dnsReady;
+                try
+                {
+                    progress?.Invoke(dnsReady
+                        ? "Public address is in DNS. Checking the secure connection…"
+                        : "Cloudflare is publishing the public address. This can take about 10 minutes. Keep RAMCA open.");
+                }
+                catch (Exception) { }
+            }
+            if (!dnsReady)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(2), deadline.Token); } catch (OperationCanceledException) { break; }
+                continue;
+            }
+            try
+            {
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                attempt.CancelAfter(TimeSpan.FromSeconds(5));
                 using var request = new HttpRequestMessage(HttpMethod.Get, endpoint + "/api/v1/info");
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-                using var response = await client.SendAsync(request, deadline.Token);
+                using var response = await client.SendAsync(request, attempt.Token);
                 lastStatus = "HTTP " + (int)response.StatusCode;
                 if (response.IsSuccessStatusCode)
                 {
-                    using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(deadline.Token));
+                    using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(attempt.Token));
                     if (json.RootElement.TryGetProperty("sessionId", out var id) && id.GetString() == access.Id)
                         return;
                 }
             }
             catch (HttpRequestException) { }
             catch (JsonException) { }
-            catch (OperationCanceledException) when (!deadline.IsCancellationRequested) { }
-            try { await Task.Delay(1000, deadline.Token); } catch (OperationCanceledException) { break; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (OperationCanceledException) { }
+            try { await Task.Delay(TimeSpan.FromSeconds(1), deadline.Token); } catch (OperationCanceledException) { break; }
         }
         ct.ThrowIfCancellationRequested();
-        throw new IOException($"Quick Tunnel did not reach the authenticated RAMCA endpoint ({lastStatus}). Check network access and press I again.");
+        throw new IOException($"Cloudflare did not publish a working public link in time ({lastStatus}). Check network access and try again.");
     }
 
     public void RevokeAgentSessions(string agentId)

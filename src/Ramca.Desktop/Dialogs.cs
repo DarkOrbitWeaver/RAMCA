@@ -700,9 +700,15 @@ internal sealed class ConnectionDialog:Form
 
         await Run(async () =>
         {
-            SetState("Preparing and verifying the public HTTPS endpoint…", Tone.Accent);
+            SetState("Preparing the public HTTPS endpoint…", Tone.Accent);
+            void ShowProgress(string message)
+            {
+                if (IsDisposed) return;
+                try { BeginInvoke(() => { if (!IsDisposed) SetState(message, Tone.Accent); }); }
+                catch (InvalidOperationException) { }
+            }
             var primary = selected?.First() ?? workspace;
-            var connection = await host.Universal.ShareAsync(primary, cancel.Token, collaborative, roomName, selected);
+            var connection = await host.Universal.ShareAsync(primary, cancel.Token, collaborative, roomName, ShowProgress, selected);
             try
             {
                 cancel.Token.ThrowIfCancellationRequested();

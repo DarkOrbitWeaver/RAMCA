@@ -59,4 +59,51 @@ public sealed class GitScopedCommitRegressionTests
         Assert.Equal("M", stagedOwner.GetProperty("indexStatus").GetString());
         Assert.True(stagedOwner.GetProperty("staged").GetBoolean());
     }
+    [Fact]
+    public async Task CommitRequiresIdentityAndPreservesConfiguredName()
+    {
+        await using var sb = await TestSandbox.CreateAsync(startListener: false);
+        var init = await sb.Host.Registry.InvokeAsync("git_branch",
+            new JsonObject { ["action"] = "init" });
+        Assert.True(init.Success, init.ErrorMessage);
+
+        async Task Git(params string[] args)
+        {
+            var result = await sb.Host.Registry.InvokeAsync("run_command", new JsonObject
+            {
+                ["command"] = "git",
+                ["arguments"] = JsonSerializer.SerializeToNode(args)
+            });
+            Assert.True(result.Success, result.ErrorMessage);
+        }
+
+        await Git("config", "--local", "user.name", "Configured Owner");
+        await Git("config", "--local", "user.email", "");
+        await File.WriteAllTextAsync(Path.Combine(sb.WorkspaceDir, "note.txt"), "hello");
+
+        var refused = await sb.Host.Registry.InvokeAsync("git_commit", new JsonObject
+        {
+            ["message"] = "missing email", ["stageAll"] = true
+        });
+        Assert.False(refused.Success);
+        Assert.Equal("git_identity_required", refused.ErrorCode);
+
+        var status = await sb.Host.Registry.InvokeAsync("git_status", new JsonObject());
+        Assert.True(status.Success, status.ErrorMessage);
+        var files = JsonSerializer.SerializeToElement(status.Data, AppConfig.JsonOptions)
+            .GetProperty("files").EnumerateArray().ToArray();
+        Assert.False(Assert.Single(files).GetProperty("staged").GetBoolean());
+
+        var commit = await sb.Host.Registry.InvokeAsync("git_commit", new JsonObject
+        {
+            ["message"] = "explicit email", ["stageAll"] = true,
+            ["authorName"] = "Fallback", ["authorEmail"] = "fixture@local.invalid"
+        });
+        Assert.True(commit.Success, commit.ErrorMessage);
+        var log = await sb.Host.Registry.InvokeAsync("git_status", new JsonObject { ["recentCommits"] = 1 });
+        Assert.True(log.Success, log.ErrorMessage);
+        var latest = JsonSerializer.SerializeToElement(log.Data, AppConfig.JsonOptions)
+            .GetProperty("recentCommits")[0];
+        Assert.Equal("Configured Owner", latest.GetProperty("author").GetString());
+    }
 }
