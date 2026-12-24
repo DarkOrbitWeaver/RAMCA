@@ -399,6 +399,7 @@ public sealed class UniversalAgentTests
         Assert.Contains("ramca.py configure", text);
         Assert.Contains("auto-configures the CLI token", text);
         Assert.Contains("Do NOT re-download", text);
+        Assert.Contains("Shell out to this client", text);
         Assert.Contains("Exit codes: 0 ok, 2 usage, 3 auth, 4 tool error, 5 network, 6 timeout", text);
         Assert.Contains("Base64 never enters your context", text);
     }

@@ -185,6 +185,7 @@ public sealed class ConnectionInstructions
         Already downloaded ramca.py from an earlier invitation? Do NOT re-download — run only the configure line above to update its key with the new token.
         python3 ramca.py info
         The client keeps the key in ~/.ramca/config.json (mode 0600, outside the workspace); never echo it again.
+        Scripting RAMCA from your own code? Shell out to this client — python3 ramca.py call <tool> --json-args '<JSON>' --json — instead of writing a new HTTP client or pasting the key into source; configure already owns the credential.
         Then prefer its short commands over hand-built HTTP — fewer tokens, fewer path errors:
         tools | help <tool> | <tool> key=value ... | read <path> | find <pattern> |
         get <remote> [file] and put <file> <remote> (raw bytes; Base64 never enters your context) |
