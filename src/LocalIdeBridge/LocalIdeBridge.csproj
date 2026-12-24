@@ -20,6 +20,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Single-file portable Python client served at /api/v1/client/ramca.py for invitation bootstrap. -->
+    <EmbeddedResource Include="../../scripts/ramca.py" LogicalName="LocalIdeBridge.ramca.py" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <!-- Pin patched SQLitePCLRaw bundle so older transitive versions are not selected. -->

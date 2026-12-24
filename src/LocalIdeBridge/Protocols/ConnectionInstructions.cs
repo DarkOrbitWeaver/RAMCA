@@ -177,6 +177,16 @@ public sealed class ConnectionInstructions
         curl -sS -H "Authorization: Bearer <KEY>" "{{endpoint}}/api/v1/tools"
         curl -sS -X POST -H "Authorization: Bearer <KEY>" -H "Content-Type: application/json" -d '{{exampleArgs}}' "{{endpoint}}/api/v1/tools/{{exampleTool}}/invoke"
 
+        Portable CLI bootstrap (recommended for shell-capable agents — one file, Python 3.8+ stdlib only, no pip installs):
+        curl -fsS -H "Authorization: Bearer <KEY>" "{{endpoint}}/api/v1/client/ramca.py" -o ramca.py && RAMCA_KEY="<KEY>" python3 ramca.py configure --endpoint "{{endpoint}}"
+        python3 ramca.py info
+        The client keeps the key in ~/.ramca/config.json (mode 0600, outside the workspace); never echo it again.
+        Then prefer its short commands over hand-built HTTP — fewer tokens, fewer path errors:
+        tools | help <tool> | <tool> key=value ... | read <path> | find <pattern> |
+        get <remote> [file] and put <file> <remote> (raw bytes; Base64 never enters your context) |
+        run <tool> ... (job + poll) | job list|status|wait|cancel <jobId> | logs <execId> | workspaces |
+        --json prints the raw envelope. Exit codes: 0 ok, 2 usage, 3 auth, 4 tool error, 5 network, 6 timeout.
+
         To invoke ANY authorized core or discovered tool:
         POST {{endpoint}}/api/v1/tools/<tool_name>/invoke
         Content-Type: application/json

@@ -361,4 +361,42 @@ public sealed class UniversalAgentTests
         var solo=ConnectionInstructions.BuildUniversalInstructions(url,"fixture","fixture-key",DateTimeOffset.UtcNow);
         Assert.DoesNotContain("Director is a coordination role",solo);
     }
+
+    [Fact]
+    public async Task PortableClientScriptIsServedForBootstrapOnBothListeners()
+    {
+        await using var sandbox = await TestSandbox.CreateAsync();
+        string url = await sandbox.Host.Universal.StartLocalAsync(default);
+        var (_, key) = sandbox.Host.Universal.Issue("disposable");
+        using var agent = Client(url, key);
+        using var script = await agent.GetAsync("api/v1/client/ramca.py");
+        Assert.Equal(HttpStatusCode.OK, script.StatusCode);
+        Assert.Equal("text/x-python", script.Content.Headers.ContentType?.MediaType);
+        var text = await script.Content.ReadAsStringAsync();
+        Assert.StartsWith("#!/usr/bin/env python3", text);
+        Assert.Contains("def main", text);
+        Assert.True(script.Headers.TryGetValues("X-RAMCA-Client-Sha256", out var sha));
+        Assert.Equal(64, sha!.Single().Length);
+        // Anonymous and permanent keys are rejected, like every other gateway route.
+        using var anon = Client(url);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anon.GetAsync("api/v1/client/ramca.py")).StatusCode);
+        using var permanent = Client(url, sandbox.Host.Credentials.GetSecretForExplicitCopy());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await permanent.GetAsync("api/v1/client/ramca.py")).StatusCode);
+        // The host's own listener serves it too (Shift+I local agents).
+        using var owner = sandbox.CreateClient();
+        using var local = await owner.GetAsync("api/v1/client/ramca.py");
+        Assert.Equal(HttpStatusCode.OK, local.StatusCode);
+        Assert.StartsWith("#!/usr/bin/env python3", await local.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public void InvitationsPointShellAgentsAtThePortableClient()
+    {
+        var text = ConnectionInstructions.BuildUniversalInstructions(
+            "https://example.trycloudflare.com", "fixture", "fixture-key", DateTimeOffset.UtcNow);
+        Assert.Contains("/api/v1/client/ramca.py", text);
+        Assert.Contains("ramca.py configure", text);
+        Assert.Contains("Exit codes: 0 ok, 2 usage, 3 auth, 4 tool error, 5 network, 6 timeout", text);
+        Assert.Contains("Base64 never enters your context", text);
+    }
 }

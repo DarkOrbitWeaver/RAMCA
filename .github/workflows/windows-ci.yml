@@ -28,6 +28,11 @@ jobs:
         run: dotnet build LocalIdeBridge.sln -c Release --no-restore --nologo -warnaserror
       - name: Run tests
         run: dotnet test LocalIdeBridge.sln -c Release --no-build --logger 'trx;LogFilePrefix=ramca' --results-directory ./test-results --nologo
+      - name: Portable client tests (Python)
+        shell: bash
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "$PY" tests/portable-cli/test_ramca_cli.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
