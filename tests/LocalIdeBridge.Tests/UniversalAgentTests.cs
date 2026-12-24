@@ -395,7 +395,10 @@ public sealed class UniversalAgentTests
         var text = ConnectionInstructions.BuildUniversalInstructions(
             "https://example.trycloudflare.com", "fixture", "fixture-key", DateTimeOffset.UtcNow);
         Assert.Contains("/api/v1/client/ramca.py", text);
+        Assert.Contains("raw.githubusercontent.com/DarkOrbitWeaver/RAMCA/main/scripts/ramca.py", text);
         Assert.Contains("ramca.py configure", text);
+        Assert.Contains("auto-configures the CLI token", text);
+        Assert.Contains("Do NOT re-download", text);
         Assert.Contains("Exit codes: 0 ok, 2 usage, 3 auth, 4 tool error, 5 network, 6 timeout", text);
         Assert.Contains("Base64 never enters your context", text);
     }
