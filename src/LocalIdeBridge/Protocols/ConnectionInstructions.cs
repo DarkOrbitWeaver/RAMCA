@@ -177,8 +177,12 @@ public sealed class ConnectionInstructions
         curl -sS -H "Authorization: Bearer <KEY>" "{{endpoint}}/api/v1/tools"
         curl -sS -X POST -H "Authorization: Bearer <KEY>" -H "Content-Type: application/json" -d '{{exampleArgs}}' "{{endpoint}}/api/v1/tools/{{exampleTool}}/invoke"
 
-        Portable CLI bootstrap (recommended for shell-capable agents — one file, Python 3.8+ stdlib only, no pip installs):
-        curl -fsS -H "Authorization: Bearer <KEY>" "{{endpoint}}/api/v1/client/ramca.py" -o ramca.py && RAMCA_KEY="<KEY>" python3 ramca.py configure --endpoint "{{endpoint}}"
+        Get the portable CLI (one file, Python 3.8+ stdlib only, no pip installs) — EITHER source works:
+        curl -fsS -H "Authorization: Bearer <KEY>" "{{endpoint}}/api/v1/client/ramca.py" -o ramca.py   (served by this RAMCA)
+        curl -fsS https://raw.githubusercontent.com/DarkOrbitWeaver/RAMCA/main/scripts/ramca.py -o ramca.py   (public GitHub raw, no key, no searching)
+        Then configure it with THIS invitation's key — RAMCA auto-configures the CLI token for the session that requested it:
+        RAMCA_KEY="<KEY>" python3 ramca.py configure --endpoint "{{endpoint}}"
+        Already downloaded ramca.py from an earlier invitation? Do NOT re-download — run only the configure line above to update its key with the new token.
         python3 ramca.py info
         The client keeps the key in ~/.ramca/config.json (mode 0600, outside the workspace); never echo it again.
         Then prefer its short commands over hand-built HTTP — fewer tokens, fewer path errors:
