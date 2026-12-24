@@ -73,6 +73,13 @@ public static class HttpApiEndpoints
             }, AppConfig.JsonOptions);
         });
 
+        // Single-file portable Python client for invitation bootstrap (authenticated like every API route).
+        app.MapGet("/api/v1/client/ramca.py", (HttpContext ctx) =>
+        {
+            ctx.Response.Headers["X-RAMCA-Client-Sha256"] = PortableClientScript.Sha256;
+            return Results.Text(PortableClientScript.Text, "text/x-python; charset=utf-8");
+        });
+
         // Authoritative tool list + JSON schemas.
         app.MapGet("/api/v1/tools", (HttpContext ctx) =>
         {
@@ -268,6 +275,7 @@ public static class HttpApiEndpoints
             },
             ["/api/v1/info"] = SimpleGetOp("getServerInfo", "Get server, active workspace, and session summary."),
             ["/api/v1/tools"] = SimpleGetOp("listTools", "List all discoverable tools and their JSON schemas."),
+            ["/api/v1/client/ramca.py"] = SimpleGetOp("downloadPortableClient", "Download the single-file portable Python client for shell agents."),
             ["/api/v1/workspaces"] = SimpleGetOp("listWorkspaces", "List trusted workspaces."),
             ["/api/v1/jobs"] = new JsonObject
             {

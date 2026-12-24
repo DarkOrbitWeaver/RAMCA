@@ -318,13 +318,20 @@ public sealed class UniversalAgentGateway : IAsyncDisposable
             }).ToArray();
             return Results.Json(new { ok = true, profile = full ? "full" : "compact", count = tools.Length, total = allowed.Length, tools }, AppConfig.JsonOptions);
         });
+        // Single-file portable Python client for invitation bootstrap.
+        app.MapGet("/api/v1/client/ramca.py", (HttpContext context) =>
+        {
+            context.Response.Headers["X-RAMCA-Client-Sha256"] = PortableClientScript.Sha256;
+            return Results.Text(PortableClientScript.Text, "text/x-python; charset=utf-8");
+        });
         app.MapGet("/openapi.json", () =>
         {
             var document = HttpApiEndpoints.BuildOpenApiDocument(_publicUrl ?? _localUrl!, _registry);
             var session = UniversalAgentAccess.Current!;
             var allowed = _registry.All.Where(session.AllowsForConnection)
                 .Select(t => "/api/v1/tools/" + t.Name + "/invoke")
-                .Append("/health").Append("/api/v1/info").Append("/api/v1/tools").ToHashSet(StringComparer.Ordinal);
+                .Append("/health").Append("/api/v1/info").Append("/api/v1/tools")
+                .Append("/api/v1/client/ramca.py").ToHashSet(StringComparer.Ordinal);
             var routes = document["paths"]!.AsObject();
             foreach (var name in routes.Select(x => x.Key).Where(x => !allowed.Contains(x)).ToArray())
                 routes.Remove(name);

@@ -31,6 +31,8 @@ Configure `RAMCA_BASE_URL` (the server base URL, not /mcp), `RAMCA_ACCESS_KEY` i
     python scripts/ramca-transfer.py upload concept.png Docs/References/concept.png
     python scripts/ramca-transfer.py download Assets/Textures/floor.png floor.png
 
+Invitation-bootstrapped agents can use the portable client instead: `python3 ramca.py put concept.png Docs/References/concept.png` and `python3 ramca.py get Assets/Textures/floor.png floor.png`. It is the same raw-chunk protocol (chunk size follows the server's `maxChunkBytes`, interrupted uploads resume via `--upload-id`, replacement requires `--force` with the exact current hash), with results on stdout and progress on stderr.
+
 For an interrupted upload, use the same source, destination, credentials, and printed `--upload-id`. To explicitly replace a file, inspect its current hash and supply `--replace-sha256 HASH`. The client rechecks the published file hash. Download publishes a verified new file without overwrite; the local filesystem must support hard links. If a smaller configured request limit applies, set `--chunk-size` accordingly. The client never extracts archives or runs downloaded content.
 
 ## MCP or JSON HTTP

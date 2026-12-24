@@ -24,3 +24,7 @@ releases/*.zip
 *.suo
 Thumbs.db
 .DS_Store
+
+# Python (portable client + tests)
+__pycache__/
+*.pyc
